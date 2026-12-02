@@ -441,6 +441,28 @@ if(WIN32)
     tdur_compile_options(tdur_inspect_database)
 endif()
 
+# Translator of Direct3D 9 programs to HLSL; the reader and the
+# translator also build for Win32, the DXC loader and the cache tool are x64.
+add_library(tdur_d3d9sm2 STATIC
+    src/render/d3d9sm2/sm2_program.cpp
+    src/render/d3d9sm2/sm2_hlsl.cpp)
+target_include_directories(tdur_d3d9sm2 PUBLIC include)
+tdur_compile_options(tdur_d3d9sm2)
+
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_library(tdur_d3d9sm2_dxc STATIC src/render/d3d9sm2/dxc_compiler.cpp)
+    target_link_libraries(tdur_d3d9sm2_dxc PUBLIC tdur_d3d9sm2)
+    target_compile_definitions(tdur_d3d9sm2_dxc PRIVATE
+        WIN32_LEAN_AND_MEAN NOMINMAX)
+    tdur_compile_options(tdur_d3d9sm2_dxc)
+
+    add_executable(tdur_sm2_cache tools/sm2_cache/sm2_cache_main.cpp)
+    target_link_libraries(tdur_sm2_cache PRIVATE tdur_d3d9sm2_dxc bcrypt)
+    target_compile_definitions(tdur_sm2_cache PRIVATE
+        WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    tdur_compile_options(tdur_sm2_cache)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(profile_menu_core_test tests/profile_menu_core_test.cpp)
@@ -1169,6 +1191,23 @@ if(BUILD_TESTING)
             COMMAND tdur_probe_timing --self-test)
         add_test(NAME official_video_config_overrides
             COMMAND tdur_prepare_video_config --self-test)
+    endif()
+
+    add_executable(d3d9sm2_test tests/d3d9sm2_test.cpp)
+    target_link_libraries(d3d9sm2_test PRIVATE tdur_d3d9sm2)
+    tdur_compile_options(d3d9sm2_test)
+    add_test(NAME d3d9_sm2_translation COMMAND d3d9sm2_test)
+    set_tests_properties(d3d9_sm2_translation PROPERTIES TIMEOUT 20)
+
+    if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        add_executable(d3d9sm2_dxc_test tests/d3d9sm2_dxc_test.cpp)
+        target_link_libraries(d3d9sm2_dxc_test PRIVATE tdur_d3d9sm2_dxc)
+        target_compile_definitions(d3d9sm2_dxc_test PRIVATE
+            WIN32_LEAN_AND_MEAN NOMINMAX)
+        tdur_compile_options(d3d9sm2_dxc_test)
+        add_test(NAME d3d9_sm2_dxc_compile COMMAND d3d9sm2_dxc_test)
+        set_tests_properties(d3d9_sm2_dxc_compile PROPERTIES
+            TIMEOUT 60 SKIP_RETURN_CODE 77)
     endif()
 
     option(TDUR_BUILD_D3D12_DEVICE_TESTS "Build the independent native D3D12 device tests" ON)
