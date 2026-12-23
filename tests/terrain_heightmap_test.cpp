@@ -125,6 +125,15 @@ void refusals() {
     }
     check(truncation, "every truncation of either file is refused");
 
+    auto compact = geometry;
+    compact.erase(compact.begin() + 0x160, compact.begin() + 0x170);
+    scene_word(compact, 8, std::uint32_t(compact.size()));
+    check(TerrainHeightmap::parse(scene, compact).has_value(),
+          "four-root geometry with no MORA");
+    scene_text(compact, 0x160, "MORA");
+    check(
+        refused(scene, compact, TerrainHeightmapErrorCode::unsupported_layout),
+        "REAL is mandatory even in compact geometry");
     auto version = scene;
     scene_word(version, 0, 3);
     check(refused(version, geometry,

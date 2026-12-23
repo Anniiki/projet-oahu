@@ -201,13 +201,15 @@ SceneMesh::build_selected(const Scene3DD& scene,
                         static_cast<std::uint32_t>(result.indices_.size()),
                         static_cast<std::uint32_t>(
                             primitive.triangle_indices.size()),
-                        !primitive.texcoords.empty()};
+                        !primitive.texcoords.empty(),
+                        !primitive.diffuse.empty()};
                     for (std::size_t i = 0; i < primitive.positions.size();
                          ++i) {
                         result.vertices_.push_back(
                             {primitive.positions[i],
                              range.has_texcoords ? primitive.texcoords[i]
-                                                 : std::array<float, 2>{}});
+                                                 : std::array<float, 2>{},
+                             range.has_diffuse ? primitive.diffuse[i] : 0u});
                     }
                     for (const auto index : primitive.triangle_indices) {
                         result.indices_.push_back(range.first_vertex + index);

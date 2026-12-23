@@ -139,7 +139,12 @@ void layout_and_ownership() {
           "port accepts an explicit empty library without implicit material");
     auto wrong_size = mf::fixture(0x120);
     reject(wrong_size, Material2DMErrorCode::unsupported_layout,
-           "unproven PAR size is unsupported, not silently interpreted");
+           "only type 2 for this PAR size");
+    for (auto size : {0x120u, 0x140u, 0x160u}) {
+        auto interior = mf::fixture(size);
+        mf::put32(interior, mf::Parameters.back() + 16, 2);
+        check(bool(Material2DM::parse(interior)), "extended texture parameter");
+    }
 }
 
 void keys() {
@@ -252,6 +257,58 @@ void malformed_headers() {
         reject(bytes, Material2DMErrorCode::unsupported_layout,
                "nonempty MTPA or UVAA needs an explicit format extension");
     }
+    auto animated = baseline;
+    animated.insert(animated.begin() + 0xb60, 0x50, std::byte{});
+    mf::put32(animated, 8, uint32_t(animated.size()));
+    mf::chunk(animated, 0xb50, "MTPA", 0x40, true);
+    mf::chunk(animated, 0xb60, "MTP.", 0x30);
+    mf::chunk(animated, 0xb90, "UVAA", 0x30, true);
+    mf::chunk(animated, 0xba0, "UVA.", 0x20);
+    mf::put32(animated, 0xb70, 1);
+    mf::put32(animated, 0xb84, 0xbb0);
+    for (auto offset : mf::Layers)
+        mf::put32(animated, offset + 0x3c, 0);
+    mf::put32(animated, 0x5c, 0xb70);
+    mf::put32(animated, 0xc00, 0x5c);
+    mf::put32(animated, 0xc04, 0xb84);
+    check(bool(Material2DM::parse(animated)), "paired MTP and UVA leaves");
+    const Material2DMLimits spot{.spot_exterior = true};
+    auto extended = mf::fixture(0x170);
+    mf::put32(extended, mf::Parameters.back() + 16, 2);
+    check(!Material2DM::parse(extended) && Material2DM::parse(extended, spot),
+          "spot supports type 2 PAR of size 170");
+    mf::put32(extended, mf::Parameters.back() + 16, 1);
+    check(!Material2DM::parse(extended, spot), "long PAR needs type 2");
+    auto secondary = animated;
+    for (auto off : mf::Layers)
+        mf::put32(secondary, off + 0x1c, 1);
+    mf::put32(secondary, 0x3c, 2);
+    mf::put32(secondary, 0x5c, 0);
+    mf::put32(secondary, 0x7c, 0xb70);
+    mf::put32(secondary, 0xc00, 0x7c);
+    check(!Material2DM::parse(secondary) && Material2DM::parse(secondary, spot),
+          "spot can animate its second active slot");
+    mf::put32(secondary, 0x7c, 0xb74);
+    check(!Material2DM::parse(secondary, spot),
+          "secondary track interior rejected");
+    auto spare = baseline;
+    spare.insert(spare.begin() + 0xb50, 0xf0, std::byte{});
+    mf::put32(spare, 8, uint32_t(spare.size()));
+    mf::chunk(spare, 0x730, "MATA", 0x510, true);
+    mf::chunk(spare, 0xb50, "MAT.", 0xf0);
+    mf::put32(spare, 0xc30, mf::Parameters[0]);
+    mf::put32(spare, mf::Real + 0xf0 + 16 + 48, 0xc30);
+    auto table = Material2DM::parse(spare, spot);
+    check(!Material2DM::parse(spare) && table && table->materials().size() == 4,
+          "extra spot MAT stays outside the keyed table");
+    mf::put32(spare, 0xc30, mf::Parameters[0] + 4);
+    check(!Material2DM::parse(spare, spot), "unindexed MAT still checked");
+    mf::put32(animated, 0xb84, 0xbb4);
+    reject(animated, Material2DMErrorCode::invalid_reference, "UVA middle");
+    mf::put32(animated, 0xb84, 0xbb0);
+    mf::put32(animated, 0xc04, 0);
+    reject(animated, Material2DMErrorCode::invalid_reference,
+           "absent track relocation");
     auto missing_root = baseline;
     missing_root.resize(mf::Real);
     mf::put32(missing_root, 8, static_cast<std::uint32_t>(missing_root.size()));

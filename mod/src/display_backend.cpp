@@ -1,5 +1,7 @@
 #include "tdur/mod/display_backend.hpp"
 
+#include "display_drain.hpp"
+
 #include <d3d9on12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
@@ -77,6 +79,15 @@ const WindowOperation* OperationOn(HWND window) noexcept {
 void Check(HRESULT result, const char* operation) {
     if (FAILED(result))
         throw DisplayError(result, operation);
+}
+
+// RTV of readback_surface9, after the three swap chain buffers at most.
+constexpr UINT ReadbackRtv = 3;
+
+// Marks the site of a profiled presentation (no-op without one).
+void MarkSite(PresentProbe* probe, std::uint32_t site) noexcept {
+    if (probe && probe->mark)
+        probe->mark(probe->mark_context, site);
 }
 
 struct Handle {
@@ -473,7 +484,9 @@ struct DisplayBackend::Impl {
     ComPtr<ID3D12Device> device;
     ComPtr<IDXGIFactory5> factory;
     ComPtr<IDXGISwapChain3> swapchain;
-    std::array<ComPtr<ID3D12Resource>, 2> buffers;
+    // Two buffers, three with the flux policy.
+    std::array<ComPtr<ID3D12Resource>, 3> buffers;
+    UINT bufferCount = 2;
     UINT swapWidth = 0;
     UINT swapHeight = 0;
     UINT swapFlags = 0;
@@ -494,14 +507,180 @@ struct DisplayBackend::Impl {
         ComPtr<ID3D12Resource> sampled;
         ComPtr<ID3D12Resource> output;
         ComPtr<ID3D12Resource> readback;
-        uint64_t fence_value = 0;
-        bool signaled = false;
         bool returned = false;
     };
     std::unique_ptr<BlitLifetime> pendingBlit;
     BorderlessCorrectionGuard guard;
     bool skippedMonitorLogged = false;
     bool skippedRectangleLogged = false;
+    // Two timestamp queries of the copy list and their readback,
+    // created at the first profiled presentation only. Each blit waits for
+    // its own fence, so the readback is complete when it is read.
+    ComPtr<ID3D12QueryHeap> timestampHeap;
+    ComPtr<ID3D12Resource> timestampReadback;
+    HRESULT timestampStatus = S_OK;
+    // The probe of the presentation in progress, set by
+    // present_surface9 around its own blit only (never for a readback).
+    PresentProbe* presentProbe = nullptr;
+
+    // Optional flux presentation. See DisplayPreferences::present_flux.
+    // Call n copies the game's back buffer into slot n % 3 with D3D9
+    // (StretchRect), returns the slot checked out by call n - 1, checks
+    // out slot (n - 1) % 3 and draws it with the frame context n % 3 of the
+    // ring. A slot is thus copied at n, checked out at n + 1, returned at
+    // n + 2 and copied again at n + 3: never used by D3D9 while checked out.
+    // A frame context is reused three calls later, after its own fence.
+    static constexpr UINT FluxDepth = 3;
+    struct FluxFrame {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> commands;
+        uint64_t fence_value = 0; // 0: nothing in flight
+        // Kept until the frame's fence is reached.
+        ComPtr<ID3D12Resource> unwrapped, sampled, output;
+        bool timed = false;
+        std::int64_t execute_qpc = 0;
+    };
+    std::array<FluxFrame, FluxDepth> fluxFrames;
+    std::array<ComPtr<IDirect3DSurface9>, FluxDepth> fluxSlots;
+    UINT fluxSlotWidth = 0, fluxSlotHeight = 0;
+    D3DFORMAT fluxSlotFormat = D3DFMT_UNKNOWN;
+    // References of device9 held by the slots, measured at their creation.
+    ULONG fluxDeviceRefs = 0;
+    // The single-sample target an antialiased surface is resolved into, kept
+    // from one blit to the next. Created and released around each blit, its
+    // returned checkout is still read by the D3D9 worker thread afterwards
+    // (use after free in d3d9on12, Windows build 26300, December 2026).
+    // References of device9 it holds, measured like those of the slots.
+    ComPtr<IDirect3DSurface9> resolveTarget;
+    UINT resolveWidth = 0, resolveHeight = 0;
+    D3DFORMAT resolveFormat = D3DFMT_UNKNOWN;
+    ULONG resolveDeviceRefs = 0;
+    ComPtr<ID3D12Resource> fluxSampled;
+    D3D12_RESOURCE_DESC fluxSampledDesc{};
+    // The slot checked out by the previous call, returned by the next one
+    // with the fence value of the copy that read it.
+    ComPtr<IDirect3DSurface9> fluxCheckedOut;
+    uint64_t fluxCheckedOutValue = 0;
+    // Calls since the last drain; call 0 has nothing to show yet.
+    uint64_t fluxSequence = 0;
+    // The cap's deadline (QPC), decided by wait_for_frame, waited for right
+    // before DXGI; 0: no wait.
+    std::int64_t fluxDeadline = 0;
+    ComPtr<ID3D12QueryHeap> fluxTimestampHeap;
+    ComPtr<ID3D12Resource> fluxTimestampReadback;
+    HRESULT fluxTimestampStatus = S_OK;
+    // The swap chain's frame latency waitable object (owned handle); after a
+    // timeout it is only polled until it is signaled again, so that an
+    // occluded window never stalls the game's thread.
+    Handle latencyObject;
+    bool latencyPolled = false;
+    // Waited for in this call already (at most once per presented frame).
+    bool latencyConsumed = false;
+    static constexpr UINT FluxMaximumLatency = 2;
+    static constexpr DWORD FluxLatencyTimeoutMs = 100;
+
+    static std::int64_t Now() noexcept {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return now.QuadPart;
+    }
+
+    static bool Cycles(std::uint64_t& cycles) noexcept {
+        ULONG64 value = 0;
+        if (!QueryThreadCycleTime(GetCurrentThread(), &value))
+            return false;
+        cycles = value;
+        return true;
+    }
+
+    // The HRESULT of the exception being handled (inside a catch).
+    static HRESULT CurrentFailure() noexcept {
+        try {
+            throw;
+        } catch (const DisplayError& error) {
+            return error.result();
+        } catch (const std::bad_alloc&) {
+            return E_OUTOFMEMORY;
+        } catch (...) {
+            return E_FAIL;
+        }
+    }
+
+    // The swap chain's frame latency object, once per presented
+    // frame before its buffer is drawn, by the flux and (after a refusal)
+    // by the synchronous copy. Bounded; after a timeout only polled until
+    // it is signaled again. False when the wait itself failed.
+    bool waitLatency(PresentProbe* probe) noexcept {
+        if (!latencyObject.value || latencyConsumed)
+            return true;
+        latencyConsumed = true;
+        MarkSite(probe, present_site::latency);
+        const DWORD waited = WaitForSingleObjectEx(
+            latencyObject.value, latencyPolled ? 0 : FluxLatencyTimeoutMs,
+            FALSE);
+        if (waited == WAIT_FAILED)
+            return false;
+        latencyPolled = waited == WAIT_TIMEOUT;
+        if (probe) {
+            probe->latency_waited = true;
+            probe->latency_timeout = waited == WAIT_TIMEOUT;
+        }
+        return true;
+    }
+
+    bool ensureTimestamps(PresentProbe& probe) noexcept {
+        if (timestampHeap && timestampReadback)
+            return true;
+        if (FAILED(timestampStatus) || !device) {
+            probe.gpu_status =
+                FAILED(timestampStatus) ? timestampStatus : E_UNEXPECTED;
+            return false;
+        }
+        D3D12_QUERY_HEAP_DESC heapDesc{};
+        heapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        heapDesc.Count = 2;
+        HRESULT result =
+            device->CreateQueryHeap(&heapDesc, IID_PPV_ARGS(&timestampHeap));
+        if (SUCCEEDED(result)) {
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_READBACK;
+            D3D12_RESOURCE_DESC buffer{};
+            buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            buffer.Width = 2 * sizeof(UINT64);
+            buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+            buffer.SampleDesc.Count = 1;
+            buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            result = device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &buffer,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                IID_PPV_ARGS(&timestampReadback));
+        }
+        if (FAILED(result)) {
+            timestampStatus = result;
+            timestampHeap.Reset();
+            timestampReadback.Reset();
+            probe.gpu_status = result;
+            return false;
+        }
+        return true;
+    }
+
+    void readTimestamps(PresentProbe& probe) noexcept {
+        void* mapped = nullptr;
+        const D3D12_RANGE range{0, 2 * sizeof(UINT64)};
+        const HRESULT result = timestampReadback->Map(0, &range, &mapped);
+        if (FAILED(result) || !mapped) {
+            probe.gpu_status = FAILED(result) ? result : E_POINTER;
+            return;
+        }
+        std::array<UINT64, 2> stamps{};
+        std::memcpy(stamps.data(), mapped, sizeof(stamps));
+        const D3D12_RANGE written{0, 0};
+        timestampReadback->Unmap(0, &written);
+        probe.gpu_begin = stamps[0];
+        probe.gpu_end = stamps[1];
+        probe.gpu_valid = stamps[0] != 0 && stamps[1] >= stamps[0];
+    }
 
     Impl(HWND target, DisplayPreferences prefs)
         : window(target), ownerThread(GetCurrentThreadId()),
@@ -533,6 +712,13 @@ struct DisplayBackend::Impl {
             allow;
         swapFlags =
             status.tearing_supported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0U;
+        // Three buffers and the frame latency waitable object.
+        status.present_flux_requested = preferences.present_flux;
+        status.present_flux_active = preferences.present_flux;
+        if (preferences.present_flux) {
+            bufferCount = 3;
+            swapFlags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        }
         WNDCLASSW klass{};
         klass.lpfnWndProc = DefWindowProcW;
         klass.hInstance = GetModuleHandleW(nullptr);
@@ -550,9 +736,9 @@ struct DisplayBackend::Impl {
         refresh();
     }
 
-    void restoreWindow() noexcept {
+    void restoreWindow(bool restoreChain = true) noexcept {
         WindowOperation operation(window, WindowOperation::Target::restore);
-        if (swapchain)
+        if (restoreChain && swapchain)
             swapchain->SetFullscreenState(FALSE, nullptr);
         if (IsWindow(window) && GetCurrentThreadId() == ownerThread) {
             SetWindowLongPtrW(window, GWL_STYLE, originalStyle);
@@ -572,8 +758,90 @@ struct DisplayBackend::Impl {
     }
 
     ~Impl() {
-        finalSummary();
+        if (!device) {
+            restoreWindow();
+            finalSummary();
+            return;
+        }
+        auto start = GetTickCount64();
+        stage("chain-begin", start);
         restoreWindow();
+        for (auto& buffer : buffers)
+            buffer.Reset();
+        swapchain.Reset();
+        stage("chain", start);
+        start = GetTickCount64();
+        stage("on12-begin", start);
+        referenceTarget.Reset();
+        reference9.Reset();
+        factory9.Reset();
+        compatibilityFactory9.Reset();
+        stage("on12", start);
+        start = GetTickCount64();
+        stage("resources-begin", start);
+        for (auto& frame : fluxFrames) {
+            frame.commands.Reset();
+            frame.allocator.Reset();
+        }
+        commands.Reset();
+        allocator.Reset();
+        pipeline.Reset();
+        root.Reset();
+        timestampReadback.Reset();
+        timestampHeap.Reset();
+        fluxTimestampReadback.Reset();
+        fluxTimestampHeap.Reset();
+        sampledCache.Reset();
+        srvs.Reset();
+        rtvs.Reset();
+        fence.Reset();
+        stage("resources", start);
+        start = GetTickCount64();
+        stage("queue-begin", start);
+        queue.Reset();
+        stage("queue", start);
+        start = GetTickCount64();
+        stage("device-begin", start);
+        device.Reset();
+        stage("device", start);
+        finalSummary();
+    }
+
+    HRESULT removalReason = S_OK;
+    bool stopped = false;
+    bool firstPresent = false;
+    ComPtr<ID3D12Resource> pendingReadback;
+    void stage(const char* operation, ULONGLONG start,
+               HRESULT hr = S_OK) const noexcept {
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        char line[320]{};
+        std::snprintf(line, sizeof(line),
+                      "gpu-step step=%s duration_ms=%llu pid=%lu "
+                      "local=%04u-%02u-%02uT%02u:%02u:%02u.%03u path=on12-%s "
+                      "hr=0x%08lx reason=0x%08lx",
+                      operation, GetTickCount64() - start,
+                      GetCurrentProcessId(), now.wYear, now.wMonth, now.wDay,
+                      now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
+                      status.present_flux_active ? "flux" : "classic",
+                      static_cast<unsigned long>(hr),
+                      static_cast<unsigned long>(removalReason));
+        logText(line);
+        if (GetEnvironmentVariableW(L"TDUR_GPU_TRIAL", nullptr, 0))
+            std::fprintf(stderr, "%s\n", line);
+    }
+
+    bool lost(HRESULT hr, const char* operation) noexcept {
+        if (stopped)
+            return true;
+        removalReason = device ? device->GetDeviceRemovedReason() : S_OK;
+        if (SUCCEEDED(removalReason) && hr != DXGI_ERROR_DEVICE_REMOVED &&
+            hr != DXGI_ERROR_DEVICE_HUNG && hr != DXGI_ERROR_DEVICE_RESET)
+            return false;
+        stopped = true;
+        status.backend_failure = FAILED(removalReason) ? removalReason : hr;
+        stage(operation, GetTickCount64(), hr);
+        return true;
     }
 
     // Owner-thread correction log; a no-op without preferences.log.
@@ -623,7 +891,7 @@ struct DisplayBackend::Impl {
                     "next_interval_ms=10000 doubling=1");
     }
 
-    // C2 had to abstain: counted in every summary, one line per reason.
+    // The constraint had to abstain: counted in every summary, one line per reason.
     void skipped(bool& logged, const char* reason, DWORD error) noexcept {
         guard.record_skipped();
         if (logged)
@@ -817,13 +1085,9 @@ struct DisplayBackend::Impl {
             throw DisplayError(
                 status.backend_failure,
                 "display backend is in a persistent failure state");
-        if (device) {
-            const auto reason = device->GetDeviceRemovedReason();
-            if (FAILED(reason)) {
-                status.backend_failure = reason;
-                throw DisplayError(reason, "D3D12 device availability");
-            }
-        }
+        if (lost(S_OK, "availability"))
+            throw DisplayError(status.backend_failure,
+                               "D3D12 device availability");
     }
 
     void owner() const {
@@ -1039,6 +1303,23 @@ struct DisplayBackend::Impl {
         Check(checked->GetD3D12Device(IID_PPV_ARGS(&device)),
               "GetD3D12Device (no classic D3D9 fallback)");
         device9 = candidate;
+        ComPtr<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(),
+                                                 IID_PPV_ARGS(&adapter))) &&
+            SUCCEEDED(adapter->GetDesc1(&desc))) {
+            char line[160]{};
+            std::snprintf(
+                line, sizeof(line),
+                "gpu-adapter pid=%lu vendor=%04x device=%04x luid=%08lx:%08lx",
+                GetCurrentProcessId(), desc.VendorId, desc.DeviceId,
+                static_cast<unsigned long>(desc.AdapterLuid.HighPart),
+                desc.AdapterLuid.LowPart);
+            logText(line);
+            if (GetEnvironmentVariableW(L"TDUR_GPU_TRIAL", nullptr, 0))
+                std::fprintf(stderr, "%s\n", line);
+        }
+        stage("attach", GetTickCount64());
         D3DCAPS9 caps{};
         Check(device9->GetDeviceCaps(&caps), "GetDeviceCaps");
         status.maximum_anisotropy = caps.MaxAnisotropy;
@@ -1063,16 +1344,44 @@ struct DisplayBackend::Impl {
                                "CreateEventW");
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
         heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        heap.NumDescriptors = 3;
+        // Three swap chain buffers at most, then the readback target.
+        heap.NumDescriptors = ReadbackRtv + 1;
         Check(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&rtvs)),
               "CreateDescriptorHeap RTV");
         rtvIncrement = device->GetDescriptorHandleIncrementSize(heap.Type);
         heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        heap.NumDescriptors = 1;
+        // The synchronous copy's view, then one per flux frame context.
+        heap.NumDescriptors = 1 + FluxDepth;
         heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         Check(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&srvs)),
               "CreateDescriptorHeap SRV");
         makePipeline();
+        if (status.present_flux_active) {
+            // A failure here refuses the flux alone; the bridge
+            // goes on with the synchronous copy.
+            try {
+                for (auto& frame : fluxFrames) {
+                    Check(device->CreateCommandAllocator(
+                              D3D12_COMMAND_LIST_TYPE_DIRECT,
+                              IID_PPV_ARGS(&frame.allocator)),
+                          "CreateCommandAllocator flux");
+                    Check(device->CreateCommandList(
+                              0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                              frame.allocator.Get(), nullptr,
+                              IID_PPV_ARGS(&frame.commands)),
+                          "CreateCommandList flux");
+                    Check(frame.commands->Close(), "initial Close flux");
+                }
+            } catch (...) {
+                const HRESULT failure = CurrentFailure();
+                for (auto& frame : fluxFrames) {
+                    frame.commands.Reset();
+                    frame.allocator.Reset();
+                }
+                if (!refuseFlux(failure))
+                    throw;
+            }
+        }
         status.d3d9on12_verified = true;
         refresh();
         enterRequestedExclusiveIfReady();
@@ -1174,7 +1483,7 @@ struct DisplayBackend::Impl {
             desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             desc.SampleDesc.Count = 1;
             desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-            desc.BufferCount = 2;
+            desc.BufferCount = bufferCount;
             desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
             desc.Flags = swapFlags;
             ComPtr<IDXGISwapChain1> created;
@@ -1184,17 +1493,34 @@ struct DisplayBackend::Impl {
             Check(created.As(&swapchain), "QueryInterface IDXGISwapChain3");
             Check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER),
                   "MakeWindowAssociation");
+            if ((swapFlags &
+                 DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0) {
+                // IDXGISwapChain3 derives from IDXGISwapChain2.
+                Check(swapchain->SetMaximumFrameLatency(FluxMaximumLatency),
+                      "SetMaximumFrameLatency flux");
+                latencyObject.value =
+                    swapchain->GetFrameLatencyWaitableObject();
+                char text[128]{};
+                std::snprintf(text, sizeof(text),
+                              "present-flux-swapchain buffers=%u latency=%u "
+                              "waitable=%u",
+                              bufferCount, FluxMaximumLatency,
+                              latencyObject.value ? 1U : 0U);
+                logText(text);
+            }
         } else if (width != swapWidth || height != swapHeight) {
+            drainGpu("resize");
             for (auto& buffer : buffers)
                 buffer.Reset();
-            Check(swapchain->ResizeBuffers(
-                      2, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, swapFlags),
+            Check(swapchain->ResizeBuffers(bufferCount, width, height,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM,
+                                           swapFlags),
                   "ResizeBuffers");
         }
         swapWidth = width;
         swapHeight = height;
         auto handle = rtvs->GetCPUDescriptorHandleForHeapStart();
-        for (UINT index = 0; index < buffers.size(); ++index) {
+        for (UINT index = 0; index < bufferCount; ++index) {
             if (!buffers[index])
                 Check(
                     swapchain->GetBuffer(index, IID_PPV_ARGS(&buffers[index])),
@@ -1227,6 +1553,7 @@ struct DisplayBackend::Impl {
         GetWindowRect(window, &oldRectangle);
         BOOL wasExclusive = FALSE;
         ComPtr<IDXGIOutput> oldOutput;
+        drainGpu("mode");
         if (swapchain)
             Check(swapchain->GetFullscreenState(&wasExclusive, &oldOutput),
                   "save fullscreen state");
@@ -1250,9 +1577,11 @@ struct DisplayBackend::Impl {
                                        "exclusive state is not active");
                 // A flip swapchain must resize buffers after entering
                 // exclusive.
+                drainGpu("exclusive-resize");
                 for (auto& buffer : buffers)
                     buffer.Reset();
-                Check(swapchain->ResizeBuffers(2, swapWidth, swapHeight,
+                Check(swapchain->ResizeBuffers(
+                          bufferCount, swapWidth, swapHeight,
                                                DXGI_FORMAT_B8G8R8A8_UNORM,
                                                swapFlags),
                       "ResizeBuffers exclusive");
@@ -1264,7 +1593,8 @@ struct DisplayBackend::Impl {
             // A refused exclusive transition must not leave a borderless
             // window labeled windowed. Restore the previous public API state.
             operation.target = TargetOf(oldMode);
-            if (swapchain)
+            if (swapchain && !lost(CurrentFailure(), "mode") &&
+                drainQueue(transitionDrainMs, "rollback"))
                 swapchain->SetFullscreenState(wasExclusive, oldOutput.Get());
             SetWindowLongPtrW(window, GWL_STYLE, oldStyle);
             SetWindowLongPtrW(window, GWL_EXSTYLE, oldExStyle);
@@ -1285,6 +1615,36 @@ struct DisplayBackend::Impl {
         if (status.exclusive_transition_pending && queue &&
             status.window_has_foreground && IsWindowVisible(window))
             setMode(WindowMode::exclusive);
+    }
+
+    // Every blit waits for its own fence before returning: outside a retained
+    // submission, nothing of ours uses the target any more.
+    void releaseResolveTarget() noexcept {
+        if (pendingBlit)
+            return;
+        resolveTarget.Reset();
+        resolveWidth = resolveHeight = 0;
+        resolveFormat = D3DFMT_UNKNOWN;
+        resolveDeviceRefs = 0;
+    }
+
+    void ensureResolveTarget(const D3DSURFACE_DESC& desc) {
+        if (resolveTarget && resolveWidth == desc.Width &&
+            resolveHeight == desc.Height && resolveFormat == desc.Format)
+            return;
+        releaseResolveTarget();
+        device9->AddRef();
+        const ULONG before = device9->Release();
+        Check(device9->CreateRenderTarget(desc.Width, desc.Height, desc.Format,
+                                          D3DMULTISAMPLE_NONE, 0, FALSE,
+                                          &resolveTarget, nullptr),
+              "CreateRenderTarget MSAA resolve");
+        device9->AddRef();
+        const ULONG after = device9->Release();
+        resolveDeviceRefs = after > before ? after - before : 0;
+        resolveWidth = desc.Width;
+        resolveHeight = desc.Height;
+        resolveFormat = desc.Format;
     }
 
     ComPtr<IDirect3DSurface9> sourceSurface(IDirect3DSurface9* surface) {
@@ -1308,26 +1668,23 @@ struct DisplayBackend::Impl {
                                "only 32-bit RGB source surfaces supported");
         ComPtr<IDirect3DSurface9> source = surface;
         if (desc.MultiSampleType != D3DMULTISAMPLE_NONE) {
-            ComPtr<IDirect3DSurface9> resolved9;
-            Check(device9->CreateRenderTarget(desc.Width, desc.Height,
-                                              desc.Format, D3DMULTISAMPLE_NONE,
-                                              0, FALSE, &resolved9, nullptr),
-                  "CreateRenderTarget MSAA resolve");
-            Check(device9->StretchRect(surface, nullptr, resolved9.Get(),
+            ensureResolveTarget(desc);
+            Check(device9->StretchRect(surface, nullptr, resolveTarget.Get(),
                                        nullptr, D3DTEXF_NONE),
                   "StretchRect MSAA resolve");
-            source = resolved9;
+            source = resolveTarget;
         }
         return source;
     }
 
-    void waitFence(uint64_t value) {
+    // True when the CPU had to wait (the fence was not complete yet).
+    bool waitFence(uint64_t value) {
         const auto completed = fence->GetCompletedValue();
         if (completed == std::numeric_limits<uint64_t>::max())
             throw DisplayError(DXGI_ERROR_DEVICE_REMOVED,
                                "fence reports device removal");
         if (completed >= value)
-            return;
+            return false;
         Check(fence->SetEventOnCompletion(value, fenceEvent.value),
               "SetEventOnCompletion");
         if (WaitForSingleObject(fenceEvent.value, 10000) != WAIT_OBJECT_0)
@@ -1338,6 +1695,7 @@ struct DisplayBackend::Impl {
                                "device removed while awaiting the fence");
         if (after < value)
             throw DisplayError(E_UNEXPECTED, "fence event without completion");
+        return true;
     }
 
     // A checkout is always returned in COMMON. Commands are synchronous here:
@@ -1349,6 +1707,11 @@ struct DisplayBackend::Impl {
               const D3D12_PLACED_SUBRESOURCE_FOOTPRINT* footprint = nullptr,
               D3D12_RESOURCE_STATES initialState =
                   D3D12_RESOURCE_STATE_RENDER_TARGET) {
+        // The presentation's probe, set only around its own blit;
+        // thread cycles from here to the end of the checkout.
+        PresentProbe* const probe = presentProbe;
+        std::uint64_t cyclesStart = 0;
+        const bool cyclesStarted = probe && Cycles(cyclesStart);
         checkUsable();
         if (pendingBlit)
             throw DisplayError(E_UNEXPECTED,
@@ -1369,13 +1732,30 @@ struct DisplayBackend::Impl {
         lifetime->output = output;
         lifetime->readback = readback;
         ComPtr<ID3D12Resource> resource;
+        MarkSite(probe, present_site::unwrap);
         Check(interop->UnwrapUnderlyingResource(source.Get(), queue.Get(),
                                                 IID_PPV_ARGS(&resource)),
               "UnwrapUnderlyingResource");
+        MarkSite(probe, present_site::record);
         lifetime->unwrapped = resource;
+        bool timed = false;
+        if (probe) {
+            probe->unwrap_end = Now();
+            std::uint64_t cyclesEnd = 0;
+            if (cyclesStarted && Cycles(cyclesEnd) &&
+                cyclesEnd >= cyclesStart) {
+                probe->unwrap_cycles = cyclesEnd - cyclesStart;
+                probe->unwrap_cycles_valid = true;
+            }
+            timed = ensureTimestamps(*probe);
+        }
         bool submitted = false;
         bool returned = false;
         try {
+            // First command of the list, when the GPU starts it.
+            if (timed)
+                commands->EndQuery(timestampHeap.Get(),
+                                   D3D12_QUERY_TYPE_TIMESTAMP, 0);
             const auto sourceDesc = resource->GetDesc();
             if (sourceDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
                 sourceDesc.SampleDesc.Count != 1 || sourceDesc.MipLevels != 1 ||
@@ -1481,24 +1861,43 @@ struct DisplayBackend::Impl {
                 commands->CopyTextureRegion(&destination, 0, 0, 0, &origin,
                                             nullptr);
             }
+            // Last commands, the end of the copy and the resolve.
+            if (timed) {
+                commands->EndQuery(timestampHeap.Get(),
+                                   D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                commands->ResolveQueryData(timestampHeap.Get(),
+                                           D3D12_QUERY_TYPE_TIMESTAMP, 0, 2,
+                                           timestampReadback.Get(), 0);
+            }
             Check(commands->Close(), "Close blit commands");
             ID3D12CommandList* lists[]{commands.Get()};
             pendingBlit = std::move(lifetime);
             submitted = true;
+            MarkSite(probe, present_site::exec);
+            if (probe)
+                probe->execute_start = Now();
             queue->ExecuteCommandLists(1, lists);
             const UINT64 value = ++fenceValue;
-            pendingBlit->fence_value = value;
             Check(queue->Signal(fence.Get(), value), "Signal interop fence");
-            pendingBlit->signaled = true;
             ID3D12Fence* fences[]{fence.Get()};
             UINT64 values[]{value};
+            MarkSite(probe, present_site::ret);
             Check(interop->ReturnUnderlyingResource(source.Get(), 1, values,
                                                     fences),
                   "ReturnUnderlyingResource");
             returned = true;
             pendingBlit->returned = true;
-            waitFence(value);
+            if (probe)
+                probe->submit_end = Now();
+            MarkSite(probe, present_site::fence);
+            const bool blocked = waitFence(value);
             pendingBlit.reset();
+            if (probe) {
+                probe->fence_end = Now();
+                probe->fence_blocked = blocked;
+                if (timed)
+                    readTimestamps(*probe);
+            }
         } catch (...) {
             // Its state is no longer known: the next blit creates a new copy.
             // A retained submission keeps its own reference in pendingBlit.
@@ -1523,6 +1922,7 @@ struct DisplayBackend::Impl {
                     failure = released;
                 }
             }
+            lost(failure, "blit");
             if (submitted || pendingBlit) {
                 status.backend_failure = failure;
                 status.retained_gpu_submission = true;
@@ -1531,48 +1931,551 @@ struct DisplayBackend::Impl {
         }
     }
 
+    // --- Flux presentation ------------------------------------------
+
+    // The checks of sourceSurface without its resolve: a null or foreign
+    // surface, or an unsupported format, is the caller's error, never a
+    // reason to refuse the policy.
+    D3DSURFACE_DESC checkSource(IDirect3DSurface9* surface) {
+        if (!surface || !device9)
+            throw std::invalid_argument(
+                "a surface and attached device are required");
+        ComPtr<IDirect3DDevice9> sourceDevice;
+        Check(surface->GetDevice(&sourceDevice), "GetDevice surface");
+        ComPtr<IUnknown> expectedIdentity;
+        ComPtr<IUnknown> actualIdentity;
+        Check(device9->QueryInterface(IID_PPV_ARGS(&expectedIdentity)),
+              "device identity");
+        Check(sourceDevice.As(&actualIdentity), "surface device identity");
+        if (expectedIdentity.Get() != actualIdentity.Get())
+            throw std::invalid_argument(
+                "surface belongs to a different D3D9 device");
+        D3DSURFACE_DESC desc{};
+        Check(surface->GetDesc(&desc), "GetDesc D3D9 surface");
+        if (desc.Format != D3DFMT_A8R8G8B8 && desc.Format != D3DFMT_X8R8G8B8)
+            throw DisplayError(DXGI_ERROR_UNSUPPORTED,
+                               "only 32-bit RGB source surfaces supported");
+        return desc;
+    }
+
+    // Bounds measured against the 3.4 s driver stalls of December 2026: a slow
+    // queue must not turn a mode change into a lost display. A stuck one still
+    // ends here, and the resources are then kept until the process exits.
+    static constexpr DWORD transitionDrainMs = 10000;
+    static constexpr DWORD teardownDrainMs = 5000;
+
+    struct QueueProbe {
+        Impl& backend;
+        HRESULT reason() const noexcept {
+            return backend.device->GetDeviceRemovedReason();
+        }
+        HRESULT signal(UINT64 value) const noexcept {
+            return backend.queue->Signal(backend.fence.Get(), value);
+        }
+        UINT64 completed() const noexcept {
+            return backend.fence->GetCompletedValue();
+        }
+        HRESULT wait(UINT64 value, DWORD timeout) const noexcept {
+            // Previous submissions may still own the usual event after a
+            // timeout. This marker has its own auto-reset event.
+            Handle event{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+            if (!event.value)
+                return HRESULT_FROM_WIN32(GetLastError());
+            const auto result =
+                backend.fence->SetEventOnCompletion(value, event.value);
+            if (FAILED(result))
+                return result;
+            const auto waited = WaitForSingleObject(event.value, timeout);
+            if (waited == WAIT_OBJECT_0)
+                return S_OK;
+            return waited == WAIT_TIMEOUT ? HRESULT_FROM_WIN32(ERROR_TIMEOUT)
+                                          : HRESULT_FROM_WIN32(GetLastError());
+        }
+    };
+
+    bool drainQueue(DWORD timeout, const char* operation) noexcept {
+        if (stopped)
+            return false;
+        if (!queue || !fence)
+            return true; // Initialization stopped before any submission.
+        QueueProbe probe{*this};
+        const auto start = GetTickCount64();
+        stage("drain-begin", start);
+        const auto result = detail::drain(probe, fenceValue, timeout);
+        if (FAILED(result)) {
+            lost(result, operation);
+            stopped = true;
+            status.backend_failure = result;
+            status.retained_gpu_submission = true;
+        }
+        stage(operation, start, result);
+        if (FAILED(result))
+            return false;
+        for (auto& frame : fluxFrames) {
+            frame.unwrapped.Reset();
+            frame.sampled.Reset();
+            frame.output.Reset();
+            frame.fence_value = 0;
+            frame.timed = false;
+        }
+        return true;
+    }
+
+    void drainGpu(const char* operation) {
+        if (!drainQueue(transitionDrainMs, operation))
+            throw DisplayError(status.backend_failure, "GPU queue not drained");
+    }
+
+    bool finishFlux(DWORD timeoutMs, const char* operation) noexcept {
+        if (!drainQueue(timeoutMs, operation))
+            return false;
+        const auto value = fenceValue;
+        if (fluxCheckedOut) {
+            ComPtr<IDirect3DDevice9On12> interop;
+            const HRESULT query =
+                device9 ? device9->QueryInterface(IID_PPV_ARGS(&interop))
+                        : E_POINTER;
+            if (FAILED(query)) {
+                lost(query, "return-query");
+                stopped = true;
+                status.backend_failure = query;
+                status.retained_gpu_submission = true;
+                stage("return-query", GetTickCount64(), query);
+                return false;
+            }
+            ID3D12Fence* fences[]{fence.Get()};
+            UINT64 values[]{value};
+            const HRESULT returned = interop->ReturnUnderlyingResource(
+                fluxCheckedOut.Get(), value ? 1U : 0U, value ? values : nullptr,
+                value ? fences : nullptr);
+            if (FAILED(returned)) {
+                lost(returned, "return");
+                stopped = true;
+                status.backend_failure = returned;
+                status.retained_gpu_submission = true;
+                stage("return", GetTickCount64(), returned);
+                return false;
+            }
+            fluxCheckedOut.Reset();
+            fluxCheckedOutValue = 0;
+        }
+        for (auto& slot : fluxSlots)
+            slot.Reset();
+        fluxDeviceRefs = 0;
+        fluxSlotWidth = fluxSlotHeight = 0;
+        fluxSlotFormat = D3DFMT_UNKNOWN;
+        fluxSampled.Reset();
+        fluxSequence = 0;
+        fluxDeadline = 0;
+        return true;
+    }
+
+    // The policy is refused for the session after a failure in its path,
+    // once its state is back to nothing (finishFlux); otherwise the failure
+    // is persistent and the backend keeps everything (teardown included).
+    bool refuseFlux(HRESULT failure) noexcept {
+        status.present_flux_active = false;
+        status.flux_refusal = FAILED(failure) ? failure : E_FAIL;
+        // Before the swap chain exists, the session becomes exactly the
+        // synchronous one: two buffers, latency bounded by DXGI. Afterwards
+        // the chain keeps its three buffers and its latency object, which
+        // the synchronous copy then waits on (waitLatency).
+        if (!swapchain) {
+            bufferCount = 2;
+            swapFlags &= ~static_cast<UINT>(
+                DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+        }
+        char text[96]{};
+        std::snprintf(text, sizeof(text), "present-flux-refused hr=0x%08lx",
+                      static_cast<unsigned long>(status.flux_refusal));
+        logText(text);
+        if (!lost(failure, "flux") && finishFlux(1000, "fallback"))
+            return true;
+        status.backend_failure = status.flux_refusal;
+        status.retained_gpu_submission = true;
+        return false;
+    }
+
+    // Three render targets of the back buffer's size and format, created by
+    // the game's device; their device references are measured.
+    void ensureFluxSlots(const D3DSURFACE_DESC& desc) {
+        if (fluxSlots[0] && fluxSlotWidth == desc.Width &&
+            fluxSlotHeight == desc.Height && fluxSlotFormat == desc.Format)
+            return;
+        if (fluxSlots[0] && !finishFlux(transitionDrainMs, "new-slots"))
+            throw DisplayError(status.backend_failure,
+                               "flux frames did not complete");
+        device9->AddRef();
+        const ULONG before = device9->Release();
+        for (auto& slot : fluxSlots)
+            Check(device9->CreateRenderTarget(desc.Width, desc.Height,
+                                              desc.Format, D3DMULTISAMPLE_NONE,
+                                              0, FALSE, &slot, nullptr),
+                  "CreateRenderTarget flux slot");
+        device9->AddRef();
+        const ULONG after = device9->Release();
+        fluxDeviceRefs = after > before ? after - before : 0;
+        fluxSlotWidth = desc.Width;
+        fluxSlotHeight = desc.Height;
+        fluxSlotFormat = desc.Format;
+    }
+
+    bool ensureFluxTimestamps(PresentProbe& probe) noexcept {
+        if (fluxTimestampHeap && fluxTimestampReadback)
+            return true;
+        if (FAILED(fluxTimestampStatus) || !device) {
+            probe.gpu_status = FAILED(fluxTimestampStatus) ? fluxTimestampStatus
+                                                           : E_UNEXPECTED;
+            return false;
+        }
+        D3D12_QUERY_HEAP_DESC heapDesc{};
+        heapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        heapDesc.Count = 2 * FluxDepth;
+        HRESULT result = device->CreateQueryHeap(
+            &heapDesc, IID_PPV_ARGS(&fluxTimestampHeap));
+        if (SUCCEEDED(result)) {
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_READBACK;
+            D3D12_RESOURCE_DESC buffer{};
+            buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            buffer.Width = 2 * FluxDepth * sizeof(UINT64);
+            buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+            buffer.SampleDesc.Count = 1;
+            buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            result = device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &buffer,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                IID_PPV_ARGS(&fluxTimestampReadback));
+        }
+        if (FAILED(result)) {
+            fluxTimestampStatus = result;
+            fluxTimestampHeap.Reset();
+            fluxTimestampReadback.Reset();
+            probe.gpu_status = result;
+            return false;
+        }
+        return true;
+    }
+
+    // The two timestamps of frame context `index`, after its fence.
+    void readFluxTimestamps(UINT index, const FluxFrame& frame,
+                            PresentProbe& probe) noexcept {
+        void* mapped = nullptr;
+        const D3D12_RANGE range{2 * index * sizeof(UINT64),
+                                2 * (index + 1) * sizeof(UINT64)};
+        const HRESULT result = fluxTimestampReadback->Map(0, &range, &mapped);
+        if (FAILED(result) || !mapped) {
+            probe.gpu_status = FAILED(result) ? result : E_POINTER;
+            return;
+        }
+        std::array<UINT64, 2> stamps{};
+        std::memcpy(stamps.data(),
+                    static_cast<const std::byte*>(mapped) + range.Begin,
+                    sizeof(stamps));
+        const D3D12_RANGE written{0, 0};
+        fluxTimestampReadback->Unmap(0, &written);
+        probe.gpu_begin = stamps[0];
+        probe.gpu_end = stamps[1];
+        probe.gpu_valid = stamps[0] != 0 && stamps[1] >= stamps[0];
+        probe.execute_start = frame.execute_qpc;
+        probe.gpu_deferred = probe.gpu_valid;
+    }
+
+    HRESULT presentDxgi(PresentProbe* probe) {
+        status.last_present = SelectPresentationPolicy(
+            status.exclusive_active, status.tearing_supported,
+            preferences.allow_tearing, preferences.vsync);
+        const auto policy = status.last_present;
+        MarkSite(probe, present_site::dxgi);
+        std::uint64_t cyclesStart = 0;
+        const bool cyclesStarted = probe && Cycles(cyclesStart);
+        const HRESULT result =
+            swapchain->Present(policy.sync_interval, policy.present_flags);
+        if (probe) {
+            probe->dxgi_end = Now();
+            probe->sync_interval = policy.sync_interval;
+            probe->present_flags = policy.present_flags;
+            std::uint64_t cyclesEnd = 0;
+            if (cyclesStarted && Cycles(cyclesEnd) &&
+                cyclesEnd >= cyclesStart) {
+                probe->dxgi_cycles = cyclesEnd - cyclesStart;
+                probe->dxgi_cycles_valid = true;
+            }
+        }
+        MarkSite(probe, present_site::hook);
+        if (FAILED(result)) {
+            if (!lost(result, "present"))
+                stage("present", GetTickCount64(), result);
+        } else if (!firstPresent) {
+            firstPresent = true;
+            stage("first-present", GetTickCount64(), result);
+        }
+        return result;
+    }
+
+    // One flux call (see the members above). S_FALSE: nothing to show yet
+    // (first call after a start, a reset or new slots), DXGI not called.
+    HRESULT presentFlux(IDirect3DSurface9* surface, const D3DSURFACE_DESC& desc,
+                        PresentProbe* probe) {
+        if (probe) {
+            probe->flux = true;
+            probe->latency_object = latencyObject.value;
+        }
+        const bool showing =
+            fluxSequence != 0 && fluxSlots[0] && fluxSlotWidth == desc.Width &&
+            fluxSlotHeight == desc.Height && fluxSlotFormat == desc.Format;
+        // Once per presented frame, before its back buffer is drawn.
+        if (showing && !waitLatency(probe))
+            throw DisplayError(HRESULT_FROM_WIN32(GetLastError()),
+                               "frame latency wait");
+        const UINT context = static_cast<UINT>(fluxSequence % FluxDepth);
+        auto& frame = fluxFrames[context];
+        if (frame.fence_value != 0) {
+            MarkSite(probe, present_site::ring);
+            const bool blocked = waitFence(frame.fence_value);
+            if (probe) {
+                probe->ring_blocked = blocked;
+                if (frame.timed && fluxTimestampReadback)
+                    readFluxTimestamps(context, frame, *probe);
+            }
+            frame.unwrapped.Reset();
+            frame.sampled.Reset();
+            frame.output.Reset();
+            frame.fence_value = 0;
+            frame.timed = false;
+        }
+        if (probe)
+            probe->prepare_end = Now();
+        ComPtr<IDirect3DDevice9On12> interop;
+        Check(device9->QueryInterface(IID_PPV_ARGS(&interop)),
+              "QueryInterface interop flux");
+        // The slot checked out by the previous call: its copy was signaled
+        // then, the D3D9On12 queue waits for that value on the GPU.
+        if (fluxCheckedOut) {
+            MarkSite(probe, present_site::ret);
+            ID3D12Fence* fences[]{fence.Get()};
+            UINT64 values[]{fluxCheckedOutValue};
+            Check(interop->ReturnUnderlyingResource(fluxCheckedOut.Get(), 1,
+                                                    values, fences),
+                  "ReturnUnderlyingResource flux");
+            fluxCheckedOut.Reset();
+            fluxCheckedOutValue = 0;
+        }
+        MarkSite(probe, present_site::stretch);
+        ensureFluxSlots(desc);
+        const UINT current = static_cast<UINT>(fluxSequence % FluxDepth);
+        // D3D9 orders this copy before anything the game draws next into
+        // its back buffer: no CPU wait is needed for that.
+        Check(device9->StretchRect(surface, nullptr, fluxSlots[current].Get(),
+                                   nullptr, D3DTEXF_NONE),
+              "StretchRect flux slot");
+        if (fluxSequence == 0) {
+            fluxSequence = 1;
+            ++status.flux_skipped;
+            fluxDeadline = 0;
+            if (probe) {
+                probe->flux_skipped = true;
+                probe->unwrap_end = probe->submit_end = probe->fence_end =
+                    probe->dxgi_end = Now();
+            }
+            MarkSite(probe, present_site::hook);
+            return S_FALSE;
+        }
+        const UINT previous = static_cast<UINT>((fluxSequence - 1) % FluxDepth);
+        MarkSite(probe, present_site::unwrap);
+        std::uint64_t cyclesStart = 0;
+        const bool cyclesStarted = probe && Cycles(cyclesStart);
+        ComPtr<ID3D12Resource> resource;
+        Check(interop->UnwrapUnderlyingResource(fluxSlots[previous].Get(),
+                                                queue.Get(),
+                                                IID_PPV_ARGS(&resource)),
+              "UnwrapUnderlyingResource flux");
+        fluxCheckedOut = fluxSlots[previous];
+        fluxCheckedOutValue = 0;
+        if (probe) {
+            probe->unwrap_end = Now();
+            std::uint64_t cyclesEnd = 0;
+            if (cyclesStarted && Cycles(cyclesEnd) &&
+                cyclesEnd >= cyclesStart) {
+                probe->unwrap_cycles = cyclesEnd - cyclesStart;
+                probe->unwrap_cycles_valid = true;
+            }
+        }
+        MarkSite(probe, present_site::record);
+        const bool timed = probe && ensureFluxTimestamps(*probe);
+        const auto sourceDesc = resource->GetDesc();
+        if (sourceDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+            sourceDesc.SampleDesc.Count != 1 || sourceDesc.MipLevels != 1 ||
+            sourceDesc.DepthOrArraySize != 1)
+            throw DisplayError(DXGI_ERROR_UNSUPPORTED,
+                               "flux slot is not a resolved 2D texture");
+        auto sampleDesc = sourceDesc;
+        sampleDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        sampleDesc.Alignment = 0;
+        const auto& cached = fluxSampledDesc;
+        const bool reuse =
+            fluxSampled && cached.Dimension == sampleDesc.Dimension &&
+            cached.Width == sampleDesc.Width &&
+            cached.Height == sampleDesc.Height &&
+            cached.DepthOrArraySize == sampleDesc.DepthOrArraySize &&
+            cached.MipLevels == sampleDesc.MipLevels &&
+            cached.Format == sampleDesc.Format &&
+            cached.SampleDesc.Count == sampleDesc.SampleDesc.Count &&
+            cached.SampleDesc.Quality == sampleDesc.SampleDesc.Quality &&
+            cached.Layout == sampleDesc.Layout &&
+            cached.Flags == sampleDesc.Flags;
+        if (!reuse) {
+            // A frame in flight keeps its own reference to the old copy.
+            fluxSampled.Reset();
+            D3D12_HEAP_PROPERTIES sampleHeap{};
+            sampleHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            Check(device->CreateCommittedResource(
+                      &sampleHeap, D3D12_HEAP_FLAG_NONE, &sampleDesc,
+                      D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                      IID_PPV_ARGS(&fluxSampled)),
+                  "Create sampleable flux copy");
+            fluxSampledDesc = sampleDesc;
+        }
+        const UINT index = swapchain->GetCurrentBackBufferIndex();
+        if (index >= bufferCount || !buffers[index])
+            throw DisplayError(E_UNEXPECTED, "flux back buffer index");
+        auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
+        rtv.ptr += static_cast<SIZE_T>(index) * rtvIncrement;
+        auto* list = frame.commands.Get();
+        Check(frame.allocator->Reset(), "Reset flux allocator");
+        Check(list->Reset(frame.allocator.Get(), pipeline.Get()),
+              "Reset flux commands");
+        if (timed)
+            list->EndQuery(fluxTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                           2 * context);
+        // The view of this frame context: its previous use is complete.
+        auto srvCpu = srvs->GetCPUDescriptorHandleForHeapStart();
+        auto srvGpu = srvs->GetGPUDescriptorHandleForHeapStart();
+        const UINT srvIncrement = device->GetDescriptorHandleIncrementSize(
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        srvCpu.ptr += static_cast<SIZE_T>(1 + context) * srvIncrement;
+        srvGpu.ptr += static_cast<UINT64>(1 + context) * srvIncrement;
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = SampleFormat(sourceDesc.Format);
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        device->CreateShaderResourceView(fluxSampled.Get(), &srv, srvCpu);
+        auto* output = buffers[index].Get();
+        auto barrier = Transition(output, D3D12_RESOURCE_STATE_PRESENT,
+                                  D3D12_RESOURCE_STATE_RENDER_TARGET);
+        list->ResourceBarrier(1, &barrier);
+        if (reuse) {
+            barrier = Transition(fluxSampled.Get(),
+                                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                 D3D12_RESOURCE_STATE_COPY_DEST);
+            list->ResourceBarrier(1, &barrier);
+        }
+        barrier = Transition(resource.Get(), D3D12_RESOURCE_STATE_COMMON,
+                             D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &barrier);
+        list->CopyResource(fluxSampled.Get(), resource.Get());
+        barrier = Transition(resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                             D3D12_RESOURCE_STATE_COMMON);
+        list->ResourceBarrier(1, &barrier);
+        barrier = Transition(fluxSampled.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        list->ResourceBarrier(1, &barrier);
+        list->SetGraphicsRootSignature(root.Get());
+        ID3D12DescriptorHeap* heaps[]{srvs.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetGraphicsRootDescriptorTable(0, srvGpu);
+        const D3D12_VIEWPORT viewport{
+            0, 0, static_cast<float>(swapWidth), static_cast<float>(swapHeight),
+            0, 1};
+        const D3D12_RECT scissor{0, 0, static_cast<LONG>(swapWidth),
+                                 static_cast<LONG>(swapHeight)};
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list->DrawInstanced(3, 1, 0, 0);
+        barrier = Transition(output, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                             D3D12_RESOURCE_STATE_PRESENT);
+        list->ResourceBarrier(1, &barrier);
+        if (timed) {
+            list->EndQuery(fluxTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                           2 * context + 1);
+            list->ResolveQueryData(fluxTimestampHeap.Get(),
+                                   D3D12_QUERY_TYPE_TIMESTAMP, 2 * context, 2,
+                                   fluxTimestampReadback.Get(),
+                                   2 * context * sizeof(UINT64));
+        }
+        Check(list->Close(), "Close flux commands");
+        MarkSite(probe, present_site::exec);
+        ID3D12CommandList* lists[]{list};
+        // Owned before submission: the references live until the fence.
+        frame.unwrapped = resource;
+        frame.sampled = fluxSampled;
+        frame.output = buffers[index];
+        frame.timed = timed;
+        frame.execute_qpc = Now();
+        queue->ExecuteCommandLists(1, lists);
+        const UINT64 value = ++fenceValue;
+        Check(queue->Signal(fence.Get(), value), "Signal flux fence");
+        frame.fence_value = value;
+        fluxCheckedOutValue = value;
+        if (probe)
+            probe->submit_end = probe->fence_end = Now();
+        // The cap at its deadline, right before DXGI.
+        if (fluxDeadline != 0) {
+            MarkSite(probe, present_site::pace);
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            const int64_t remaining = fluxDeadline - now.QuadPart;
+            fluxDeadline = 0;
+            if (remaining > 0) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -std::max<int64_t>(1, remaining * 10000000 /
+                                                         frequency.QuadPart);
+                if (!SetWaitableTimerEx(pacingTimer.value, &due, 0, nullptr,
+                                        nullptr, nullptr, 0))
+                    throw DisplayError(HRESULT_FROM_WIN32(GetLastError()),
+                                       "SetWaitableTimerEx flux");
+                if (WaitForSingleObject(pacingTimer.value, 2000) !=
+                    WAIT_OBJECT_0)
+                    throw DisplayError(HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                                       "flux pacing timer");
+            }
+        }
+        ++fluxSequence;
+        const HRESULT result = presentDxgi(probe);
+        ++status.flux_presents;
+        return result;
+    }
+
     // Teardown may retire a failed submission, but never make this backend
     // usable again. A fresh successful Signal proves the queue's earlier work
     // if the first Signal failed; timeouts are not treated as completion.
     bool retireFailedSubmission() noexcept {
-        if (!pendingBlit)
-            return true;
-        if (FAILED(device->GetDeviceRemovedReason())) {
-            pendingBlit.reset();
+        if (!finishFlux(teardownDrainMs, "drain"))
+            return false;
+        pendingReadback.Reset();
+        if (!pendingBlit) {
+            releaseResolveTarget();
             return true;
         }
         auto& pending = *pendingBlit;
-        if (!pending.signaled) {
-            const auto value = ++fenceValue;
-            if (FAILED(queue->Signal(fence.Get(), value)))
-                return false;
-            pending.fence_value = value;
-            pending.signaled = true;
-        }
-        const auto value = pending.fence_value;
-        auto completed = fence->GetCompletedValue();
-        if (completed != std::numeric_limits<uint64_t>::max() &&
-            completed < value) {
-            if (FAILED(fence->SetEventOnCompletion(value, fenceEvent.value)) ||
-                WaitForSingleObject(fenceEvent.value, 250) != WAIT_OBJECT_0)
-                return false;
-            completed = fence->GetCompletedValue();
-        }
-        if (completed == std::numeric_limits<uint64_t>::max()) {
-            // Removal is a teardown disposition, never a successful frame.
-            pendingBlit.reset();
-            return true;
-        }
-        if (completed < value)
-            return false;
+        const auto value = fenceValue;
         if (!pending.returned) {
             ID3D12Fence* fences[]{fence.Get()};
             UINT64 values[]{value};
-            if (FAILED(pending.interop->ReturnUnderlyingResource(
-                    pending.source.Get(), 1, values, fences)))
+            const HRESULT result = pending.interop->ReturnUnderlyingResource(
+                pending.source.Get(), 1, values, fences);
+            if (FAILED(result)) {
+                status.backend_failure = result;
+                lost(result, "return-pending");
+                stage("return-pending", GetTickCount64(), result);
                 return false;
+            }
         }
         pendingBlit.reset();
+        releaseResolveTarget();
         return true;
     }
 };
@@ -1585,8 +2488,10 @@ DisplayBackend::DisplayBackend(HWND window, DisplayPreferences preferences)
 
 DisplayBackend::~DisplayBackend() {
     if (impl_ && !impl_->retireFailedSubmission()) {
+        impl_->stage("retained", GetTickCount64(),
+                     impl_->status.backend_failure);
         impl_->finalSummary();
-        impl_->restoreWindow();
+        impl_->restoreWindow(false);
         // Completion is unknown. Keep the entire failed command context and
         // resource ownership until process exit instead of freeing in-use GPU
         // objects. This terminal path is never reused for another frame.
@@ -1612,6 +2517,8 @@ BorderlessCorrectionCounters DisplayBackend::corrections() const noexcept {
 void DisplayBackend::move_to_monitor(HMONITOR monitor) {
     WindowOperation operation(impl_->window, WindowOperation::Target::monitor);
     impl_->owner();
+    impl_->checkUsable();
+    impl_->drainGpu("monitor");
     const auto target = DescribeMonitor(monitor);
     const auto requested = impl_->preferences.mode;
     if (impl_->swapchain)
@@ -1643,13 +2550,41 @@ DisplayState DisplayBackend::state() {
     return impl_->status;
 }
 
-void DisplayBackend::wait_for_frame() {
+void DisplayBackend::wait_for_frame(PresentProbe* probe) {
+    MarkSite(probe, present_site::monitor);
+    // With the flux policy the wait is made at the deadline,
+    // right before DXGI (presentFlux); only the decision is made here.
+    impl_->fluxDeadline = 0;
+    const bool deferred = impl_->status.present_flux_active;
     impl_->refresh();
     impl_->maintainBorderless();
     impl_->enterRequestedExclusiveIfReady();
     const double hz = impl_->status.effective_cap_hz;
+    if (probe) {
+        // What this frame was paced against, read from the state
+        // refresh() just updated (no query of its own).
+        probe->monitor_end = Impl::Now();
+        const auto& monitor = impl_->status.monitor;
+        probe->refresh_millihz =
+            monitor.refresh_denominator == 0
+                ? 0U
+                : static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                      std::uint64_t{monitor.refresh_numerator} * 1000 /
+                          monitor.refresh_denominator,
+                      std::numeric_limits<std::uint32_t>::max()));
+        probe->cap_millihz =
+            hz > 0 && hz < 4000000
+                ? static_cast<std::uint32_t>(std::llround(hz * 1000))
+                : 0U;
+        probe->window_foreground = impl_->status.window_has_foreground;
+        probe->process_foreground = impl_->status.process_has_foreground;
+        probe->monitor_descriptions = impl_->status.monitor_descriptions;
+    }
     if (hz == 0) {
         impl_->nextDeadline = 0;
+        if (probe)
+            probe->pacing_end = Impl::Now();
+        MarkSite(probe, present_site::hook);
         return;
     }
     LARGE_INTEGER now{};
@@ -1658,11 +2593,23 @@ void DisplayBackend::wait_for_frame() {
         1, static_cast<int64_t>(std::llround(impl_->frequency.QuadPart / hz)));
     if (impl_->nextDeadline == 0 ||
         now.QuadPart > impl_->nextDeadline + period) {
+        if (probe) {
+            probe->pacing_action = 3;
+            probe->pacing_remaining = impl_->nextDeadline == 0
+                                          ? 0
+                                          : impl_->nextDeadline - now.QuadPart;
+        }
         impl_->nextDeadline = now.QuadPart + period;
+        if (probe)
+            probe->pacing_end = Impl::Now();
+        MarkSite(probe, present_site::hook);
         return;
     }
     const int64_t remaining = impl_->nextDeadline - now.QuadPart;
-    if (remaining > 0) {
+    if (remaining > 0 && deferred) {
+        impl_->fluxDeadline = impl_->nextDeadline;
+    } else if (remaining > 0) {
+        MarkSite(probe, present_site::pace);
         LARGE_INTEGER due{};
         due.QuadPart = -std::max<int64_t>(1, remaining * 10000000 /
                                                  impl_->frequency.QuadPart);
@@ -1676,6 +2623,12 @@ void DisplayBackend::wait_for_frame() {
                                "frame pacing timer");
     }
     impl_->nextDeadline += period;
+    if (probe) {
+        probe->pacing_action = remaining > 0 ? 1U : 2U;
+        probe->pacing_remaining = remaining;
+        probe->pacing_end = Impl::Now();
+    }
+    MarkSite(probe, present_site::hook);
 }
 
 HWND DisplayBackend::render_window() const { return impl_->sink.value; }
@@ -1690,8 +2643,10 @@ void DisplayBackend::attach_device9(IDirect3DDevice9* device) {
 void DisplayBackend::prepare_device_reset() {
     impl_->owner();
     impl_->checkUsable();
-    if (impl_->fence && impl_->fenceValue)
-        impl_->waitFence(impl_->fenceValue);
+    if (!impl_->finishFlux(Impl::transitionDrainMs, "reset"))
+        throw DisplayError(impl_->status.backend_failure,
+                           "GPU drain before Reset");
+    impl_->releaseResolveTarget();
     // Real attachment retains no D3D9 resource. Only the optional source-owned
     // reference fixture has a target to unbind here.
     if (impl_->referenceTarget) {
@@ -1725,9 +2680,11 @@ void DisplayBackend::complete_device_reset() {
     ComPtr<IUnknown> after;
     Check(impl_->device.As(&before), "pre-Reset device identity");
     Check(device.As(&after), "post-Reset device identity");
-    if (before.Get() != after.Get())
+    if (before.Get() != after.Get()) {
+        impl_->lost(DXGI_ERROR_DEVICE_RESET, "reset-identity");
         throw DisplayError(DXGI_ERROR_DEVICE_RESET,
                            "D3D12 device identity changed across Reset");
+    }
     impl_->nextDeadline = 0;
     refresh_monitor();
 }
@@ -1826,7 +2783,7 @@ DisplayPixels DisplayBackend::readback_surface9(IDirect3DSurface9* surface) {
               IID_PPV_ARGS(&output)),
           "CreateCommittedResource readback color");
     auto rtv = impl_->rtvs->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += 2 * impl_->rtvIncrement;
+    rtv.ptr += ReadbackRtv * impl_->rtvIncrement;
     impl_->device->CreateRenderTargetView(output.Get(), nullptr, rtv);
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT64 bytes = 0;
@@ -1872,27 +2829,199 @@ DisplayPixels DisplayBackend::readback_surface9(IDirect3DSurface9* surface) {
     return result;
 }
 
-HRESULT DisplayBackend::present_surface9(IDirect3DSurface9* surface) {
+HRESULT DisplayBackend::present_surface9(IDirect3DSurface9* surface,
+                                         PresentProbe* probe) {
     impl_->owner();
     impl_->checkUsable();
     if (!surface || !impl_->status.d3d9on12_verified)
         throw std::invalid_argument(
             "presentation requires an attached surface");
+    MarkSite(probe, present_site::prepare);
+    if (probe) {
+        // Our own objects, so that the waits on them are named.
+        probe->copy_fence = impl_->fence.Get();
+        probe->copy_event = impl_->fenceEvent.value;
+        probe->pacing_timer = impl_->pacingTimer.value;
+    }
     impl_->refresh();
     impl_->enterRequestedExclusiveIfReady();
     impl_->ensureSwapchain();
+    if (probe)
+        probe->prepare_end = Impl::Now();
+    impl_->latencyConsumed = false;
+    // The flux policy while it is active. A failure in its path
+    // refuses it for the session and, once its state is back to nothing,
+    // this same call goes on with the synchronous copy.
+    if (impl_->status.present_flux_active) {
+        const auto desc = impl_->checkSource(surface);
+        try {
+            return impl_->presentFlux(surface, desc, probe);
+        } catch (...) {
+            const HRESULT failure = Impl::CurrentFailure();
+            if (!impl_->refuseFlux(failure))
+                throw;
+            impl_->checkUsable();
+        }
+    }
+    // A chain made for the flux (refused since) keeps its latency
+    // object; the synchronous copy waits on it, as DXGI no longer does.
+    // A failed wait is not a failure of this presentation.
+    (void)impl_->waitLatency(probe);
     const UINT index = impl_->swapchain->GetCurrentBackBufferIndex();
     auto rtv = impl_->rtvs->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += static_cast<SIZE_T>(index) * impl_->rtvIncrement;
-    impl_->blit(surface, impl_->buffers[index].Get(), rtv, impl_->swapWidth,
-                impl_->swapHeight, D3D12_RESOURCE_STATE_PRESENT, nullptr,
-                nullptr, D3D12_RESOURCE_STATE_PRESENT);
-    impl_->status.last_present = SelectPresentationPolicy(
-        impl_->status.exclusive_active, impl_->status.tearing_supported,
-        impl_->preferences.allow_tearing, impl_->preferences.vsync);
-    const auto policy = impl_->status.last_present;
-    return impl_->swapchain->Present(policy.sync_interval,
-                                     policy.present_flags);
+    {
+        // The probe reaches this blit only, even if it throws.
+        struct ProbeScope {
+            Impl* impl;
+            ~ProbeScope() { impl->presentProbe = nullptr; }
+        } scope{impl_.get()};
+        impl_->presentProbe = probe;
+        impl_->blit(surface, impl_->buffers[index].Get(), rtv, impl_->swapWidth,
+                    impl_->swapHeight, D3D12_RESOURCE_STATE_PRESENT, nullptr,
+                    nullptr, D3D12_RESOURCE_STATE_PRESENT);
+    }
+    return impl_->presentDxgi(probe);
+}
+
+bool DisplayBackend::gpu_clock(std::uint64_t& gpu, std::uint64_t& qpc,
+                               std::uint64_t& frequency) noexcept {
+    if (!impl_ || !impl_->queue)
+        return false;
+    UINT64 rate = 0, gpuTicks = 0, cpuTicks = 0;
+    if (FAILED(impl_->queue->GetTimestampFrequency(&rate)) || rate == 0 ||
+        FAILED(impl_->queue->GetClockCalibration(&gpuTicks, &cpuTicks)))
+        return false;
+    gpu = gpuTicks;
+    qpc = cpuTicks;
+    frequency = rate;
+    return true;
+}
+
+ID3D12CommandQueue* DisplayBackend::queue12() const noexcept {
+    return impl_ ? impl_->queue.Get() : nullptr;
+}
+
+ID3D12Fence* DisplayBackend::fence12() const noexcept {
+    return impl_ ? impl_->fence.Get() : nullptr;
+}
+
+ULONG DisplayBackend::flux_device_references() const noexcept {
+    if (!impl_)
+        return 0;
+    return (impl_->fluxSlots[0] ? impl_->fluxDeviceRefs : 0) +
+           (impl_->resolveTarget ? impl_->resolveDeviceRefs : 0);
+}
+
+void DisplayBackend::release_flux_references() noexcept {
+    if (!impl_)
+        return;
+    const bool slots = static_cast<bool>(impl_->fluxSlots[0]);
+    const bool checkedOut = static_cast<bool>(impl_->fluxCheckedOut);
+    const ULONG references = impl_->fluxDeviceRefs;
+    const bool finished = impl_->finishFlux(1000, "release");
+    if (finished)
+        impl_->releaseResolveTarget();
+    if (!slots)
+        return;
+    if (!finished) {
+        // Completion unknown: the slots stay (the device with them).
+        impl_->status.retained_gpu_submission = true;
+    }
+    // Once per call that held slots (the device's last Release).
+    char text[96]{};
+    std::snprintf(text, sizeof(text),
+                  "present-flux-released checked_out=%u refs=%lu finished=%u",
+                  checkedOut ? 1U : 0U, static_cast<unsigned long>(references),
+                  finished ? 1U : 0U);
+    impl_->logText(text);
+}
+
+DisplayPixels DisplayBackend::readback_last_copy() {
+    impl_->owner();
+    impl_->checkUsable();
+    auto& impl = *impl_;
+    impl.drainGpu("readback");
+    if (!impl.fluxSampled)
+        throw DisplayError(E_UNEXPECTED, "no flux copy to read back");
+    const auto desc = impl.fluxSampledDesc;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT64 bytes = 0;
+    impl.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr,
+                                       nullptr, &bytes);
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = bytes;
+    buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> readback;
+    Check(impl.device->CreateCommittedResource(
+              &heap, D3D12_HEAP_FLAG_NONE, &buffer,
+              D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)),
+          "CreateCommittedResource flux readback");
+    Check(impl.allocator->Reset(), "Reset allocator flux readback");
+    Check(impl.commands->Reset(impl.allocator.Get(), nullptr),
+          "Reset commands flux readback");
+    auto barrier = Transition(impl.fluxSampled.Get(),
+                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                              D3D12_RESOURCE_STATE_COPY_SOURCE);
+    impl.commands->ResourceBarrier(1, &barrier);
+    D3D12_TEXTURE_COPY_LOCATION destination{};
+    destination.pResource = readback.Get();
+    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    destination.PlacedFootprint = footprint;
+    D3D12_TEXTURE_COPY_LOCATION origin{};
+    origin.pResource = impl.fluxSampled.Get();
+    origin.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    impl.commands->CopyTextureRegion(&destination, 0, 0, 0, &origin, nullptr);
+    barrier =
+        Transition(impl.fluxSampled.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    impl.commands->ResourceBarrier(1, &barrier);
+    Check(impl.commands->Close(), "Close flux readback");
+    ID3D12CommandList* lists[]{impl.commands.Get()};
+    impl.pendingReadback = readback;
+    impl.queue->ExecuteCommandLists(1, lists);
+    const UINT64 value = ++impl.fenceValue;
+    try {
+        Check(impl.queue->Signal(impl.fence.Get(), value),
+              "Signal flux readback");
+        (void)impl.waitFence(value);
+        impl.pendingReadback.Reset();
+    } catch (...) {
+        const auto result = Impl::CurrentFailure();
+        impl.lost(result, "readback");
+        impl.status.backend_failure = result;
+        impl.status.retained_gpu_submission = true;
+        throw;
+    }
+    void* mappedAddress = nullptr;
+    const D3D12_RANGE range{0, static_cast<SIZE_T>(bytes)};
+    Check(readback->Map(0, &range, &mappedAddress), "Map flux readback");
+    const auto* mapped = static_cast<const std::byte*>(mappedAddress);
+    DisplayPixels result;
+    result.width = static_cast<uint32_t>(desc.Width);
+    result.height = desc.Height;
+    result.rgba.resize(static_cast<size_t>(result.width) * result.height * 4);
+    for (uint32_t row = 0; row < result.height; ++row) {
+        const auto* source =
+            mapped + footprint.Offset +
+            static_cast<size_t>(row) * footprint.Footprint.RowPitch;
+        auto* target =
+            result.rgba.data() + static_cast<size_t>(row) * result.width * 4;
+        for (uint32_t column = 0; column < result.width; ++column) {
+            target[column * 4] = source[column * 4 + 2];
+            target[column * 4 + 1] = source[column * 4 + 1];
+            target[column * 4 + 2] = source[column * 4];
+            target[column * 4 + 3] = source[column * 4 + 3];
+        }
+    }
+    const D3D12_RANGE noWrite{0, 0};
+    readback->Unmap(0, &noWrite);
+    return result;
 }
 
 std::vector<MonitorState> DisplayBackend::monitors() {

@@ -1,7 +1,7 @@
 // The real crash_handler.cpp armed inside this test process, with a
 // fake launcher on a thread. One mode per process, since the detour stays for
 // the process lifetime. Modes:
-//   chain    genuine entries, claim, chaining, real filter result (D8),
+//   chain    genuine entries, claim, chaining, real filter result,
 //            calls from the main image, heartbeat.
 //   absent   no TDUR_CRASH_CHANNEL: disabled, prologue intact.
 //   invalid  TDUR_CRASH_CHANNEL=2: refused.
@@ -217,7 +217,7 @@ int chain() {
           "real filter result unchanged");
     check(ch->last_entry_code == 0xE0481001UL, "last entry code");
 
-    // Review D8: a later genuine entry must not overwrite the claimer's
+    // A later genuine entry must not overwrite the claimer's
     // fields nor the published result.
     ch->real_filter_done = 0;
     ch->real_filter_result = 0x5A5A5A5AUL;
@@ -230,7 +230,7 @@ int chain() {
     check(ch->thread_id == first_tid && ch->exception_code == 0xE0481001UL,
           "claimer fields kept");
     check(ch->real_filter_done == 0 && ch->real_filter_result == 0x5A5A5A5AUL,
-          "second entry did not overwrite the claimer result (D8)");
+          "second entry did not overwrite the claimer result");
     check(launcher_requests == 1, "no second request");
 
     // A deliberate call from the main image: counted, never claimed.

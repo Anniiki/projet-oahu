@@ -5,7 +5,7 @@ Modes:
   refuses      TH11: invented handles, wrong identity, import table.
   dump         a hang dump of an idle witness, read back without dbghelp,
                then TH14: the witness PDB opens exclusively (no lock left).
-  suspension   review D2: a test variant of the helper stays inside the
+  suspension   A test variant of the helper stays inside the
                dump; the witness sentinel must stop, then the helper is
                stopped and the measurement says whether the sentinel resumes.
 Every process touched is a child of this fixture.

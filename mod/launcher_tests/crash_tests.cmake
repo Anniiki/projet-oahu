@@ -47,7 +47,7 @@ function(tdur_add_dump_helper target)
 endfunction()
 tdur_add_dump_helper(tdur_dump_helper)
 add_dependencies(tdur_observe_launch tdur_dump_helper)
-# Test variant only: stays 30 s inside the dump (review D2 measurement).
+# Test variant only: stays 30 s inside the dump.
 # Measured with dbghelp 6.2.26100.9818: the target
 # is suspended during the dump and resumes once the helper process ends.
 tdur_add_dump_helper(tdur_dump_helper_stall)
@@ -67,7 +67,7 @@ add_library(tdur_loader_hold SHARED ../launcher_tests/loader_hold_dll.cpp)
 target_compile_options(tdur_loader_hold PRIVATE ${TDUR_CRASH_OPTIONS})
 target_compile_definitions(tdur_loader_hold PRIVATE ${TDUR_CRASH_DEFINITIONS})
 
-# TH3, TH11, TH14 and the D2 measurement: the helper alone, on witnesses.
+# The dump helper and the suspension measurement: the helper alone, on witnesses.
 set(TDUR_CRASH_HELPER_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/../launcher_tests/run_dump_helper_fixture.py")
 add_test(NAME dump_helper_self_check
@@ -105,7 +105,7 @@ set_tests_properties(dump_helper_self_check dump_helper_refuses
     dump_helper_loader_lock
     minidump_summary_parser PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
-# TH4 to TH13, D1, D6, D7: crash and hang dumps through the real launcher
+# Crash and hang dumps through the real launcher
 # and the real observer DLL, on tdur_crash_witness.
 set(TDUR_CRASH_LAUNCHER_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/../launcher_tests/run_crash_launcher_fixture.py")
@@ -125,7 +125,7 @@ foreach(scenario crash-exec-private crash-write-reserved crash-stack-overflow
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE)
 endforeach()
 
-# Review F1: the question of a play session through the real launcher. Test
+# The question of a play session through the real launcher. Test
 # variants of tdur_observe_launch, same sources and settings, whose question
 # returns a fixed answer instead of opening a box. Each one sits next to its
 # own copy of the dump helper, which the launcher requires before starting.

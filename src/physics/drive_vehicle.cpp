@@ -114,6 +114,11 @@ DriveVehicle::create(const VehicleGeometry& geometry,
             return fail(VehicleErrorCode::invalid_geometry,
                         "Wheel centres must be finite");
     const auto& w = geometry.wheel_centres;
+    if (geometry.axle_radii != std::array<double, 2>{})
+        for (auto r : geometry.axle_radii)
+            if (!positive(r) || r < .05 || r > 2)
+                return fail(VehicleErrorCode::invalid_geometry,
+                            "Invalid axle radius pair");
     if (!positive(geometry.wheel_radius) || geometry.wheel_radius > 2.0)
         return fail(VehicleErrorCode::invalid_geometry,
                     "Wheel radius must be in (0, 2]");
@@ -194,7 +199,8 @@ DriveVehicle::DriveVehicle(const VehicleGeometry& geometry,
     // the height of the model origin.
     com_local_ = {(w[0][0] + w[1][0] + w[2][0] + w[3][0]) / 4,
                   (w[0][1] + w[1][1] + w[2][1] + w[3][1]) / 4 -
-                      geometry_.wheel_radius + geometry_.centre_of_mass_height,
+                      (geometry_.radius(0) + geometry_.radius(2)) * .5 +
+                      geometry_.centre_of_mass_height,
                   (w[0][2] + w[1][2] + w[2][2] + w[3][2]) / 4};
     // Inspection inertia: a uniform box around the wheels.
     const double wheelbase = (w[0][2] + w[1][2] - w[2][2] - w[3][2]) / 2;
@@ -334,7 +340,7 @@ DriveVehicle::place(double x, double z, double yaw, const GroundPort& ground) {
     double ground_mean = 0, bottom_mean = 0;
     for (std::size_t i = 0; i < 4; ++i) {
         auto bottom = geometry_.wheel_centres[i];
-        bottom[1] -= geometry_.wheel_radius;
+        bottom[1] -= geometry_.radius(i);
         ground_mean += points[i][1] / 4;
         bottom_mean += to_world(bottom)[1] / 4;
     }
@@ -379,7 +385,8 @@ DriveVehicle::step(const VehicleInputs& in, double dt,
     std::array<GroundContact, 4> contact{};
     for (std::size_t i = 0; i < 4; ++i) {
         attach[i] = to_world(geometry_.wheel_centres[i]);
-        const auto g = ground.ground(attach[i][0], attach[i][2]);
+        const auto g =
+            ground.wheel_ground(attach[i][0], attach[i][2], attach[i][1]);
         if (!g) {
             velocity_ = {};
             angular_velocity_ = {};
@@ -519,7 +526,7 @@ DriveVehicle::step(const VehicleInputs& in, double dt,
     std::uint32_t touching = 0, obstacles = 0;
     for (std::size_t i = 0; i < 4; ++i) {
         const auto& n = contact[i].normal;
-        const double bottom_y = attach[i][1] - radius * upv[1];
+        const double bottom_y = attach[i][1] - geometry_.radius(i) * upv[1];
         const double compression = (contact[i].height - bottom_y) * n[1];
         auto& wheel = wheels[i];
         wheel.steer_rad = is_front(i) ? steer_ : 0.0;
@@ -574,8 +581,11 @@ DriveVehicle::step(const VehicleInputs& in, double dt,
         const double fy =
             std::clamp(-t.cornering_per_load * load * slip, -grip, grip) *
             (1.0 - blend);
-        const double share = is_front(i) ? t.front_drive_share / 2
-                                         : (1.0 - t.front_drive_share) / 2;
+        // The driveline supplies torque, so convert it to ground force
+        // with this tyre's radius, including during engine braking.
+        const double share = (is_front(i) ? t.front_drive_share / 2
+                                          : (1.0 - t.front_drive_share) / 2) *
+                             (radius / geometry_.radius(i));
         const double fx_limit = std::sqrt(std::max(0.0, grip * grip - fy * fy));
         const double fx = std::clamp(drive_force * share, -fx_limit, fx_limit);
         const auto f = add(add(scale(n, load), scale(tf, fx)), scale(ts, fy));
@@ -682,11 +692,11 @@ DriveVehicle::step(const VehicleInputs& in, double dt,
         const double up_y = up()[1];
         for (std::size_t i = 0; i < 4; ++i) {
             const auto a = to_world(geometry_.wheel_centres[i]);
-            const auto g = ground.ground(a[0], a[2]);
+            const auto g = ground.wheel_ground(a[0], a[2], a[1]);
             if (!g)
                 continue;
-            const double c =
-                (g->height - (a[1] - radius * up_y)) * g->normal[1];
+            const double c = (g->height - (a[1] - geometry_.radius(i) * up_y)) *
+                             g->normal[1];
             if (c > t.obstacle_compression_m)
                 continue;
             worst = std::max(worst, c - (t.bump_travel_m + 0.04));
@@ -704,7 +714,7 @@ DriveVehicle::step(const VehicleInputs& in, double dt,
         const auto lever =
             sub(to_world(geometry_.wheel_centres[i]), to_world(com_local_));
         const auto v_point = add(velocity_, cross(angular_velocity_, lever));
-        spin_[i] += dot(v_point, fw_now) / radius * dt;
+        spin_[i] += dot(v_point, fw_now) / geometry_.radius(i) * dt;
         spin_[i] = std::remainder(spin_[i], 2 * Pi);
         wheels[i].spin_rad = spin_[i];
     }
@@ -719,4 +729,15 @@ DriveVehicle::step(const VehicleInputs& in, double dt,
     return VehicleStepOutcome::simulated;
 }
 
+void DriveVehicle::separate(const Vector3& normal, double depth,
+                            const Vector3& other) {
+    if (!(depth > 0) || !(std::abs(length(normal) - 1) < 0.001) ||
+        !(length(other) < 300))
+        return;
+    position_ = add(position_, scale(normal, std::min(depth, 0.5)));
+    const double inward = dot(sub(velocity_, other), normal);
+    if (inward < 0)
+        velocity_ = sub(velocity_, scale(normal, inward));
+    telemetry_.forward_speed = dot(velocity_, forward());
+}
 } // namespace tdur::physics

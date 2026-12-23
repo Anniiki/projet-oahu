@@ -543,6 +543,17 @@ void NativeDevice::initialize(bool softwareAdapter, bool debugLayer) {
     WideCharToMultiByte(CP_UTF8, 0, adapterDesc.Description, -1, name.data(),
                         nameSize, nullptr, nullptr);
     adapterName_ = name.data();
+    initializeQueue();
+}
+
+void NativeDevice::initializeUploadQueue(ID3D12Device& device) {
+    if (device_)
+        throw std::logic_error("D3D12 device already initialized");
+    device_ = &device;
+    initializeQueue();
+}
+
+void NativeDevice::initializeQueue() {
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
     queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     Check(device_->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue_)),
@@ -567,7 +578,8 @@ void NativeDevice::initialize(bool softwareAdapter, bool debugLayer) {
 void NativeDevice::createSwapchain(HWND window, uint32_t width,
                                    uint32_t height) {
     requireHealthy();
-    if (swapchain_ || window == nullptr || width == 0 || height == 0) {
+    if (!factory_ || swapchain_ || window == nullptr || width == 0 ||
+        height == 0) {
         throw std::invalid_argument("Invalid D3D12 swapchain request");
     }
     DXGI_SWAP_CHAIN_DESC1 desc{};

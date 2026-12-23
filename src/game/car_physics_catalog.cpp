@@ -89,6 +89,7 @@ CarPhysicsCatalog::from_tables(const assets::DatabaseTable& cars,
         return std::unexpected("Expected the TDU_Rims table");
     CarPhysicsCatalog catalog;
     catalog.key_ = key;
+    const auto camera = cars.unique_column("Camera");
     for (std::size_t row = 0; row < cars.rows().size(); ++row) {
         auto drivetrain = assets::read_stored_car_drivetrain(cars, row);
         auto chassis = assets::read_stored_car_chassis(cars, row);
@@ -98,6 +99,11 @@ CarPhysicsCatalog::from_tables(const assets::DatabaseTable& cars,
         }
         CarPhysicsEntry entry;
         entry.row = row;
+        if (camera && cars.columns()[*camera].type_symbol == 'i') {
+            auto id = cars.integer_value(row, *camera);
+            if (id && *id > 0 && *id <= UINT32_MAX)
+                entry.camera = uint32_t(*id);
+        }
         if (const auto name =
                 car_texts.unique_value(drivetrain->car_file_resource_token))
             entry.file_name = std::string(*name);

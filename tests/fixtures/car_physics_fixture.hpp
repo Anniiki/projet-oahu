@@ -101,6 +101,7 @@ inline const std::vector<CarColumn>& car_columns() {
         {"Handling", 'i', "", "70"},
         {"coef_suspension", 'i', "", "101"},
         {"coef_sharpness", 'i', "", "102"},
+        {"Camera", 'i', "", "901"},
         {"ID_Car", 'i', "", "501"},
     };
     return columns;

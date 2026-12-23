@@ -5,6 +5,10 @@
 #include "tdur/mod/cursor_diagnostics.hpp"
 #include "tdur/mod/display_startup_gate.hpp"
 #include "tdur/mod/observation_hooks.hpp"
+
+#include "tdur/mod/stream_fix.hpp"
+
+#include "tdur/mod/loading_probe.hpp"
 #if defined(TDUR_MOD_GAMEPAD)
 #include "tdur/mod/gamepad_dinput.hpp"
 #endif
@@ -96,11 +100,14 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
         selfModule = module;
         DisableThreadLibraryCalls(module);
         DetourRestoreAfterWith();
-        return TdurInstallObservationHooks() && TdurInstallCrashHandler() &&
-                       TdurInstallDisplayStartupGate() &&
-                       TdurInstallCursorDiagnostics()
-                   ? TRUE
-                   : FALSE;
+        if (!TdurInstallObservationHooks() || !TdurInstallCrashHandler() ||
+            !TdurInstallDisplayStartupGate() ||
+            !TdurInstallCursorDiagnostics()) {
+            return FALSE;
+        }
+        TdurInstallLoadingProbe();
+        TdurInstallStreamFix();
+        return TRUE;
     }
     // No worker thread, COM initialization or system DirectInput load here.
     // All hooks and their fixed configuration remain for the process lifetime.

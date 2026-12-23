@@ -199,6 +199,55 @@ void valid_geometry() {
                   "explicit UV offset follows present normal/color streams");
         }
     }
+    auto layered = fixture();
+    put32(layered.bytes, layered.prim + 68, 0x600);
+    put32(layered.bytes, layered.prim + 80, 0xc03);
+    const auto layers = Geometry3DG::parse(layered.bytes);
+    check(layers &&
+              layers->groups()[0].primitives[0].texcoords == mesh.texcoords,
+          "first UV plane of a library declaration");
+
+    for (auto declaration : {0xc03U, 0xc04U}) {
+        auto road = fixture({0, 1, 2, 3}, true, true, false);
+        put32(road.bytes, road.prim + 80, declaration);
+        const auto parsed = Geometry3DG::parse(road.bytes);
+        check(parsed &&
+                  parsed->groups()[0].primitives[0].texcoords == mesh.texcoords,
+              "first UV plane of a packed-normal road");
+        put32(road.bytes, road.prim + 0x90, 0xfffffffc);
+        check(!Geometry3DG::parse(road.bytes), "road UV offset bounded");
+    }
+    auto painted = fixture({0, 1, 2, 3}, false, false, true);
+    put32(painted.bytes, painted.prim + 68, 0x600);
+    put32(painted.bytes, painted.vb + 80 + 48, 0xff011020);
+    const auto rgb = Geometry3DG::parse(painted.bytes);
+    check(rgb && rgb->groups()[0].primitives[0].diffuse.size() == 4 &&
+              rgb->groups()[0].primitives[0].diffuse.front() == 0xff011020,
+          "preserve packed colour without fabricating UVs");
+    put32(painted.bytes, painted.prim + 0x8c, 44);
+    check(!Geometry3DG::parse(painted.bytes),
+          "colour cannot overlap positions");
+
+    // Expand this fixture's only PRIM. All later absolute offsets move.
+    auto rest = fixture();
+    auto& data = rest.bytes;
+    constexpr uint32_t shift = 0x120 - 176;
+    data.insert(data.begin() + rest.vba, shift, std::byte{});
+    put32(data, 8, uint32_t(data.size()));
+    put32(data, 24, uint32_t(rest.vba + shift - 16));
+    put32(data, rest.geom + 8, 192 + shift);
+    put32(data, rest.prim + 8, 0x120);
+    put32(data, rest.prim + 12, 0xd0);
+    put32(data, rest.prim + 24, uint32_t(rest.ib + shift));
+    put32(data, rest.prim + 28, uint32_t(rest.vb + shift));
+    put32(data, rest.prim + 32, uint32_t(rest.prim + 0xd0));
+    block(data, rest.prim + 0xd0, "BONE", 0x50);
+    check(bool(Geometry3DG::parse(data)), "bounded rest mesh");
+    put32(data, rest.prim + 32, uint32_t(rest.prim + 0xd4));
+    check(!Geometry3DG::parse(data), "reject middle of BONE");
+    put32(data, rest.prim + 32, uint32_t(rest.prim + 0xd0));
+    put32(data, rest.prim + 0xd8, 0x51);
+    check(!Geometry3DG::parse(data), "reject oversized BONE");
     auto without_uv = fixture({0, 1, 2}, false);
     const auto positions_only = Geometry3DG::parse(without_uv.bytes);
     check(positions_only &&

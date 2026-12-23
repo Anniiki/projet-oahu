@@ -250,7 +250,7 @@ int wmain() {
         WriteFacts();
         Sleep(INFINITE);
     } else if (mode == L"hang-ui-recover") {
-        // Review F1: hung long enough for the question (asked at 7 s with
+        // Hung long enough for the question (asked at 7 s with
         // test thresholds), then the window answers again and the witness
         // exits by itself, since a play session has no deadline.
         WriteFacts();

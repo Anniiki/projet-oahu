@@ -190,7 +190,7 @@ void dump_cap_and_episode_cap() {
     check(many.dog.episodes_dropped() == 1, "65th episode dropped");
 }
 
-// Review D4: a minimized window is never asked about nor stopped.
+// A minimized window is never asked about nor stopped.
 void iconic_defers_escalation() {
     Timeline stop(Policy::stop);
     stop.hung_for(130000, 1000, true);
@@ -210,7 +210,7 @@ void iconic_defers_escalation() {
     check(ask.times(Action::ask) == Times{90000}, "restored: question");
 }
 
-// Review D5: an answer belongs to its own episode.
+// An answer belongs to its own episode.
 void late_answer_never_stops_another_episode() {
     Timeline dog(Policy::ask);
     dog.hung_for(61000);

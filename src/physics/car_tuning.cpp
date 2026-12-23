@@ -147,8 +147,8 @@ tune_from_car_data(const CarTuningInput& input, const CarTuningOptions& options,
             "Torque_Nm");
     }
 
-    // Data: driven wheels. The four-wheel split is not in the data
-    // (Transmission_Primacy is non-zero on some rear-driven cars too).
+    // Drive selects the layout first. A nonzero Primacy cannot make
+    // a rear-driven vehicle send torque to the front axle.
     out.layout = drive_layout_of_token(d.drive_resource_token);
     switch (out.layout) {
     case DriveLayout::front:
@@ -160,6 +160,14 @@ tune_from_car_data(const CarTuningInput& input, const CarTuningOptions& options,
         add(out, "front_drive_share", TuningSource::data, 0.0, "Drive");
         break;
     case DriveLayout::four_wheels:
+        if (options.readings && c.transmission_primacy_raw > 0 &&
+            c.transmission_primacy_raw < 100) {
+            t.front_drive_share = double(c.transmission_primacy_raw) / 100.;
+            add(out, "front_drive_share", TuningSource::reading,
+                t.front_drive_share,
+                "AWD Transmission_Primacy / 100 (client policy)");
+            break;
+        }
         add(out, "front_drive_share", TuningSource::inspection,
             t.front_drive_share, "four wheels driven (Drive), split unknown");
         break;

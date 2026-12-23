@@ -132,7 +132,7 @@ void Log(const char* event, HRESULT result) noexcept {
         options.log(event, result, options.log_context);
 }
 
-// C2: bounded borderless correction lines of the backend, owner thread.
+// Bounded borderless correction lines of the backend, owner thread.
 void BackendLog(const char* event, void*) noexcept { Log(event, S_OK); }
 
 // Called with the device lock held. The budget belongs to the process, not to
@@ -474,11 +474,11 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam,
     LRESULT result{};
     {
         // The host handler runs one level deeper: a window message produced
-        // by a call it makes during a bridge operation is foreign (C2, C3).
+        // by a call it makes during a bridge operation is foreign.
         DisplayHostHandlerScope host;
         result = DefSubclassProc(window, message, wparam, lparam);
     }
-    // C2: after the native handler, before Windows applies the change. The
+    // After the native handler, before Windows applies the change. The
     // window may have been destroyed by the native handler (reentrancy).
     DisplayBackend::WindowConstraint constraint{};
     if (ctx &&
@@ -488,7 +488,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam,
             constraint =
                 ctx->backend->constrain_window_message(message, wparam, lparam);
     }
-    // C3: opt-in, after the native handler and C2; nothing is altered.
+    // Opt-in, after the native handler and the constraint; nothing is altered.
     if (TdurWindowDiagnosticsBound(window)) {
         MessageContext context{};
         // Back at this message's level: true only for the bridge's own
@@ -521,15 +521,30 @@ ULONG STDMETHODCALLTYPE HookRelease(IUnknown* object) {
         }
         if (ctx) {
             std::lock_guard deviceLock(ctx->mutex);
-            const ULONG count = original(object);
+            ULONG count = original(object);
             called = true;
             observed = count;
             // IUnknown identity is shared, reference counters need not be.
             // In particular IDirect3DDevice9On12 is a tear-off whose Release
             // can report zero while the classic device still has live refs.
             // Only the primary/canonical device interface can end this life.
-            if (count == 0 && (static_cast<void*>(object) == ctx->device ||
-                               static_cast<void*>(object) == ctx->identity)) {
+            const bool primary = static_cast<void*>(object) == ctx->device ||
+                                 static_cast<void*>(object) == ctx->identity;
+            const ULONG fluxRefs = primary && ctx->backend
+                                       ? ctx->backend->flux_device_references()
+                                       : 0;
+            if (primary && count != 0 && fluxRefs != 0 && count >= fluxRefs) {
+                const ULONG others = count - fluxRefs;
+                if (others == 0) {
+                    Internal internal;
+                    ctx->backend->release_flux_references();
+                    if (ctx->backend->flux_device_references() == 0) {
+                        count = 0;
+                        observed = 0;
+                    }
+                }
+            }
+            if (count == 0 && primary) {
                 ctx->released = true;
                 RemoveDevice(ctx);
                 Log("display-device-released", S_OK);
@@ -660,7 +675,7 @@ HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* factory, UINT adapter,
                 throw DisplayError(D3DERR_NOTAVAILABLE,
                                    "one active presenter per HWND");
         }
-        // C3: values requested by the game, before RenderParameters.
+        // Values requested by the game, before RenderParameters.
         TdurWindowDiagnosticsBind(window);
         TdurWindowDiagnosticsPresentRequest("create", *parameters,
                                             _ReturnAddress());
@@ -947,7 +962,7 @@ HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* device,
         FlushFrameTimes(*ctx, "reset", true);
         ctx->reset_failed = true;
         ctx->backend->prepare_device_reset();
-        // C3: values requested by the game, before the bridge rewrites them.
+        // Values requested by the game, before the bridge rewrites them.
         TdurWindowDiagnosticsPresentRequest("reset", *parameters,
                                             _ReturnAddress());
         auto actual = RenderParameters(*parameters, *ctx);
@@ -1032,7 +1047,7 @@ HRESULT PresentContext(const std::shared_ptr<DeviceContext>& ctx,
             Log("display-present-occluded", result);
         ctx->occlusion_logged = true;
         // Classic D3D9 has no occlusion HRESULT. Do not convert a temporary
-        // occlusion into device loss or pause any host UI/simulation/network.
+        // occlusion into device loss or pause the host's UI or other services.
         return D3D_OK;
     }
     ctx->occlusion_logged = false;

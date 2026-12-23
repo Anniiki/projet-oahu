@@ -38,6 +38,10 @@ class GroundPort {
     virtual ~GroundPort() = default;
     [[nodiscard]] virtual std::optional<GroundContact>
     ground(double x, double z) const = 0;
+    virtual std::optional<GroundContact> wheel_ground(double x, double z,
+                                                      double) const {
+        return ground(x, z);
+    }
 };
 
 enum class Wheel : std::uint8_t {
@@ -55,6 +59,11 @@ struct VehicleGeometry {
     // Height of the centre of mass above the ground plane of the design
     // pose (the wheel bottoms). Inspection value.
     double centre_of_mass_height = 0.50;
+    // A matched pair only. Zeroes use the single inspection radius.
+    std::array<double, 2> axle_radii{};
+    double radius(std::size_t wheel) const {
+        return axle_radii[wheel / 2] ? axle_radii[wheel / 2] : wheel_radius;
+    }
 };
 
 // A point of a full-load torque curve: engine speed and torque.
@@ -199,6 +208,8 @@ class DriveVehicle {
     [[nodiscard]] std::expected<VehicleStepOutcome, VehicleError>
     step(const VehicleInputs& inputs, double dt, const GroundPort& ground);
 
+    // Separate after integration and remove only inward relative speed.
+    void separate(const Vector3& normal, double depth, const Vector3& other);
     [[nodiscard]] VehiclePose pose() const;
     [[nodiscard]] const VehicleTelemetry& telemetry() const noexcept {
         return telemetry_;

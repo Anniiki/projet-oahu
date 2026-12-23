@@ -240,6 +240,34 @@ void test_refusals() {
     CHECK(game::wanted_traffic_count(0.0, 2500.0, 100) == 0);
 }
 
+void test_streaming_area() {
+    const auto net = build(1000);
+    CHECK(net.lanes);
+    if (!net.lanes)
+        return;
+    auto params = params_for(1000);
+    params.follow_player = true;
+    params.area_radius = 200;
+    params.centre_x = params.centre_z = 10000;
+    auto flow = game::TrafficFlow::create(*net.lanes, params, kModels, kFactors,
+                                          4, std::nullopt);
+    CHECK(flow);
+    if (!flow)
+        return;
+    CHECK(flow->active_count() == 0);
+    game::TrafficObstacle player;
+    for (int i = 0; i < 8; ++i)
+        flow->step(1.0 / 90, player);
+    CHECK(flow->active_count() == 4);
+    player.position = {10000, 0, 10000};
+    flow->step(1.0 / 90, player);
+    CHECK(flow->active_count() == 0);
+    player.position = {1000, 0, 1000};
+    for (int i = 0; i < 8; ++i)
+        flow->step(1.0 / 90, player);
+    CHECK(flow->active_count() == 4);
+}
+
 void test_cost() {
     const auto net = build(3000);
     if (!net.lanes)
@@ -271,6 +299,7 @@ int main() {
     test_player_obstacle();
     test_determinism();
     test_refusals();
+    test_streaming_area();
     test_cost();
     std::printf("traffic_flow: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

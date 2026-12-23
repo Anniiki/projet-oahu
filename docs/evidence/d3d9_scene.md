@@ -68,7 +68,7 @@ Time in our methods (`dev`, one block in 16) is left for later measurement.
 
 ## Copying the presented frame
 
-For G1-F comparison, the existing on-demand capture (`TDUR_VIRTUAL_PAD=1`, a request file checked every 30 presents) now works on our device. At the host's request the device copies the pending back buffer into a readback buffer, waits on the copy fence and hands it to the host. The host writes `tdur-capture-<n>.bmp` (24 bits, halved above 1 600 pixels wide) and logs `display-capture-written ... device=direct`. The reference pass retains D3D9On12 bridge capture.
+The device can copy a pending back buffer into a readback buffer, wait for the copy fence and return the image to the host. The comparison used the D3D9On12 bridge as a reference.
 
 ## Tests outside the game
 
@@ -107,17 +107,17 @@ AMD Radeon RX 6950 XT and WARP. The D3D12 debug layer was absent as in earlier c
 - **Shutdown** logged `d3d12-direct-resources-closed leaks=0` for each device. Peak mapped bytes counted by the resource layer reached 34 420 KiB (32 MiB staging ring, pool pages, readbacks). The device upload ring (32 MiB for constants, fixed state and UP draws) is additional and excluded from this count.
 - **Benchmark** (200 frames of 2 000 textured draws, one pass, no criterion). In a 64-bit process D3D9On12 took 0.899 ms and ours 1.120 ms. In a 32-bit process D3D9On12 took 1.272 ms and ours 1.125 ms (previously 0.878 and 1.050, then 1.392 and 1.099).
 
-## G1 test defined in advance
+## Criteria defined before the garage comparison
 
 Criteria were set before any in-game measurement and implemented by a local checker with constant thresholds.
 
-- **Protocol**. Use only the local trial tool, this build's DLL, `--d3d12-display --d3d12-direct menus --sm2-cache <DXIL cache> --virtual-pad`, maximum launcher settings and a separate test profile. Go through the menus to the garage showcase. The virtual gamepad marks phases with `wait 201` on arrival (leave the camera alone for three minutes), `wait 202` when moving the camera with the right stick and `wait 203` at the end. Take five captures one second apart starting ten seconds after arrival (HDR adaptation stable). Repeat the reference pass that day under D3D9On12 without `--d3d12-direct` using the same markers and captures.
-- **G1-R** (our log). Require `d3d12-direct-created`, no `d3d12-direct-refused`, no `d3d12-direct-refusal`, no `d3d12-direct-device-removed`, then `d3d12-direct-resources-closed leaks=0` and `d3d12-direct-released` (device released, normal game exit). Each rejection identifies missing coverage.
-- **G1-F** (captures). Reduce luminance (0.299 R + 0.587 G + 0.114 B) to 640 x 360 by box averaging. Average SSIM over non-overlapping 8 x 8 windows (C1 = (0.01 × 255)², C2 = (0.03 × 255)²). Compute mean absolute RGB difference on captures as written. Pass if a reference and test pair reaches SSIM at least 0.97 and mean difference at most 4 (range 0 to 255). Visual judgement of missing or incorrect elements takes precedence.
-- **G1-T** (our log). Among device census blocks entirely in the showcase phase with at least 90% foreground frames, require median `iv_p50_us` at most 6 300 µs (reference block 480 measured 8 203). Fewer than 8 such blocks gives no verdict.
+- **Protocol**. The local protocol specifies maximum launcher settings and a separate test profile. Keep the camera still in the garage for three minutes, then move it with the right stick. Take five captures one second apart starting ten seconds after arrival. Repeat on the same day with D3D9On12 using the same timing.
+- **Device log** (our log). Require `d3d12-direct-created`, no `d3d12-direct-refused`, no `d3d12-direct-refusal`, no `d3d12-direct-device-removed`, then `d3d12-direct-resources-closed leaks=0` and `d3d12-direct-released` (device released, normal game exit). Each rejection identifies missing coverage.
+- **Image comparison** (captures). Reduce luminance (0.299 R + 0.587 G + 0.114 B) to 640 x 360 by box averaging. Average SSIM over non-overlapping 8 x 8 windows (SSIM constants (0.01 × 255)² and (0.03 × 255)²). Compute mean absolute RGB difference on captures as written. Pass if a reference and test pair reaches SSIM at least 0.97 and mean difference at most 4 (range 0 to 255). Visual judgement of missing or incorrect elements takes precedence.
+- **Frame timing** (our log). Among device census blocks entirely in the showcase phase with at least 90% foreground frames, require median `iv_p50_us` at most 6 300 µs (reference block 480 measured 8 203). Fewer than 8 such blocks gives no verdict.
 - **Reported without verdict** are median GPU time, draws per frame, pipeline creations and creation time, readbacks and forced submissions, mapped byte peaks and resource criteria R1 through R4.
 
-Known differences between passes do not affect the verdict but matter when judging G1-F. Our device presents on the game window at the game interval without the bridge's frame cap or borderless window. The glyph host's controller icons (device hooks) are not applied to our device, so our image lacks them where the reference displays them.
+The device follows the game window and presentation interval. The reference bridge can use a frame cap and a borderless window. Controller icons visible in the reference image may be absent from the comparison image.
 
 ## Limits
 

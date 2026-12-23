@@ -153,8 +153,16 @@ std::expected<Geometry3DGPrimitive, Geometry3DGError>
 primitive(Data bytes, const Chunk& source, const ChunkMap& vertex_buffers,
           const ChunkMap& index_buffers, const Geometry3DGLimits& limits,
           std::size_t& output_bytes) {
+    // SF_GLIS has one bounded BONE child. Read the stored rest mesh
+    // only, never interpret its skin or apply an animation.
+    const auto at = source.offset;
+    const bool rest = source.size == 0x120 && u32(bytes, at + 12) == 0xd0 &&
+                      u32(bytes, at + 32) == at + 0xd0 &&
+                      u32(bytes, at + 0xd0) == tag('B', 'O', 'N', 'E') &&
+                      u32(bytes, at + 0xd8) == 0x50 &&
+                      u32(bytes, at + 0xdc) == 0x50;
     if (source.kind != tag('P', 'R', 'I', 'M') || source.size < 0x90 ||
-        u32(bytes, source.offset + 12) != source.size) {
+        (!rest && u32(bytes, source.offset + 12) != source.size)) {
         return fail(Geometry3DGErrorCode::unsupported_layout, source.offset,
                     "Expected a sufficiently large PRIM leaf");
     }
@@ -205,10 +213,31 @@ primitive(Data bytes, const Chunk& source, const ChunkMap& vertex_buffers,
     const auto normal = result.vertex_declaration_words[1];
     const auto color = result.vertex_declaration_words[2];
     const auto uv = result.vertex_declaration_words[4];
-    const bool known_uv = (normal == 0x900U || normal == 0x901U) &&
-                          (color == 0x200U || color == 0x201U) &&
-                          result.vertex_declaration_words[3] == 0 &&
-                          (uv == 0xc01U || uv == 0xc02U);
+    const bool float_normal = normal == 0x600U || normal == 0x601U;
+    const bool road =
+        normal == 0x901U && color == 0x200U && (uv == 0xc03U || uv == 0xc04U);
+    const bool known_uv =
+        (float_normal || normal == 0x900U || normal == 0x901U) &&
+        (color == 0x200U || color == 0x201U) &&
+        result.vertex_declaration_words[3] == 0 &&
+        (uv == 0xc01U || uv == 0xc02U || (float_normal && uv == 0xc03U) ||
+         road);
+    const bool packed = float_normal && color == 0x201 &&
+                        result.vertex_declaration_words[3] == 0 && uv == 0xc00;
+    std::size_t diffuse_start = 0;
+    if (packed) {
+        const auto field = p + 0x88 + 4 * (1 + (normal & 1U));
+        if (field + 4 > source.end())
+            return fail(Geometry3DGErrorCode::invalid_reference, p,
+                        "Absent diffuse stream offset");
+        const auto offset = u32(bytes, field);
+        const auto capacity = vertex->second.size - 80;
+        if (offset != vertices * (normal == 0x601 ? 24U : 12U) ||
+            offset > capacity || vertices > (capacity - offset) / 4)
+            return fail(Geometry3DGErrorCode::invalid_reference, field,
+                        "Invalid packed diffuse stream");
+        diffuse_start = vertex_start + offset;
+    }
     std::size_t uv_start = 0;
     if (known_uv) {
         const std::size_t uv_stream = 1 + (normal & 1U) + (color & 1U);
@@ -219,15 +248,17 @@ primitive(Data bytes, const Chunk& source, const ChunkMap& vertex_buffers,
         }
         const std::size_t uv_offset = u32(bytes, offset_field);
         const auto capacity = vertex->second.size - 80;
-        if (uv_offset < vertices * 12 || uv_offset > capacity ||
-            vertices > (capacity - uv_offset) / 8) {
+        if ((road && uv_offset != vertices * 16) || uv_offset < vertices * 12 ||
+            uv_offset > capacity || vertices > (capacity - uv_offset) / 8) {
             return fail(Geometry3DGErrorCode::invalid_reference, offset_field,
                         "Float2 stream is outside the declared vertex buffer");
         }
         uv_start = vertex_start + uv_offset;
     }
     const auto required =
-        static_cast<std::uint64_t>(vertices) * (known_uv ? 20U : 12U) +
+        static_cast<std::uint64_t>(vertices) * (known_uv ? 20U
+                                                : packed ? 16U
+                                                         : 12U) +
         static_cast<std::uint64_t>(*triangles) * 12U;
     if (output_bytes > limits.max_output_bytes ||
         required > limits.max_output_bytes - output_bytes) {
@@ -236,6 +267,11 @@ primitive(Data bytes, const Chunk& source, const ChunkMap& vertex_buffers,
     }
     output_bytes += static_cast<std::size_t>(required);
     result.positions.resize(vertices);
+    if (packed) {
+        result.diffuse.resize(vertices);
+        for (std::size_t i = 0; i < vertices; ++i)
+            result.diffuse[i] = u32(bytes, diffuse_start + 4 * i);
+    }
     if (known_uv) {
         result.texcoords.resize(vertices);
     }

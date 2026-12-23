@@ -67,6 +67,10 @@ class Handle {
     HANDLE value_;
 };
 
+bool french_ui() {
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
+}
+
 [[noreturn]] void win_error(std::string_view action) {
     const auto error = GetLastError();
     throw std::runtime_error(std::string(action) + ": Win32 " +
@@ -367,6 +371,10 @@ std::vector<LockedSave> lock_saves(const fs::path& root) {
 }
 
 bool same_saves(const fs::path& root, const std::vector<LockedSave>& locked) {
+    // A folder removed during the session is a change, never an exception
+    // that would leave the session without its report.
+    if (!fs::exists(root))
+        return false;
     const auto files = save_files(root);
     if (files.size() != locked.size()) {
         return false;
@@ -406,7 +414,9 @@ struct Options {
     unsigned long seconds = 30;
     fs::path system_config;
     bool play_session = false;
-    // Crash and hang diagnostics.
+    // Missing save folder: a player without any save yet has no save folder.
+    // Its absence is then accepted, and its appearance is a change.
+    bool allow_missing_source_saves = false;
     fs::path helper;
     fs::path dump_dir;
     tdur::launcher::watchdog::Policy hang_action =
@@ -425,8 +435,8 @@ fs::path helper_path() {
     return fs::path(path.data()).parent_path() / L"tdur_dump_helper.exe";
 }
 
-// Hang options. Review D6: production floors are S4 (question,
-// 60 s), S5 (stop, 120 s) and S6 (beat, 120 s); lower values need
+// Hang options. Minimum delays are 60 s for a question,
+// 120 s for a stop or heartbeat. Shorter delays need
 // --hang-test-thresholds 1, which a normal session never passes and the
 // report records. The automatic stop is for sessions without a player.
 void hang_options(const std::map<std::wstring, std::wstring>& values,
@@ -500,7 +510,8 @@ Options options(int argc, wchar_t* argv[]) {
                                          L"--hang-ask-after",
                                          L"--hang-stop-after",
                                          L"--beat-dump-after",
-                                         L"--hang-test-thresholds"};
+                                         L"--hang-test-thresholds",
+                                         L"--allow-missing-source-saves"};
     if (argc < 21 || argc % 2 == 0) {
         throw std::runtime_error(
             "Expected ten options, then optional ones once each");
@@ -539,6 +550,13 @@ Options options(int argc, wchar_t* argv[]) {
             throw std::runtime_error("Session mode must be diagnostic or play");
         result.play_session = mode == L"play";
     }
+    if (values.contains(L"--allow-missing-source-saves")) {
+        if (values.at(L"--allow-missing-source-saves") != L"1")
+            throw std::runtime_error("Missing saves flag must be 1");
+        result.allow_missing_source_saves = true;
+    }
+    const bool saves_absent_allowed =
+        result.allow_missing_source_saves && !fs::exists(result.source_saves);
     if (values.contains(L"--system-config")) {
         result.system_config = path(L"--system-config");
         if (!inside(result.system_config, result.private_documents) ||
@@ -561,7 +579,7 @@ Options options(int argc, wchar_t* argv[]) {
     }
     if (!fs::is_regular_file(result.executable) ||
         !fs::is_regular_file(result.dll) ||
-        !fs::is_directory(result.source_saves) ||
+        !(fs::is_directory(result.source_saves) || saves_absent_allowed) ||
         !fs::is_directory(result.private_documents) ||
         !fs::is_directory(result.source_documents) ||
         !inside(result.source_saves, result.source_documents) ||
@@ -577,7 +595,7 @@ Options options(int argc, wchar_t* argv[]) {
             throw std::runtime_error("Diagnostic output already exists");
         }
     }
-    // Review D7: dumps go to the session folder only, the folder
+    // Dumps go to the session folder only, the folder
     // of the private documents or its parent, checked before the launch.
     result.dump_dir = result.report.parent_path();
     if (!fs::is_directory(result.dump_dir) ||
@@ -603,14 +621,14 @@ Options options(int argc, wchar_t* argv[]) {
 }
 
 // Crash and hang dumps of the owned child. Rule of the safety
-// review (D1): no failure of this diagnostic may leave launch() by an
+// review: no failure of this diagnostic may leave launch() by an
 // exception, since closing the job would kill the game. Every step below
 // is noexcept or catches locally, and records its error in the report.
 namespace crash = tdur::mod::crash;
 namespace watchdog = tdur::launcher::watchdog;
 
-constexpr DWORD helper_self_check_ms = 10000; // S10
-constexpr DWORD watchdog_poll_ms = 1000;      // S1
+constexpr DWORD helper_self_check_ms = 10000;
+constexpr DWORD watchdog_poll_ms = 1000;
 constexpr std::size_t helper_summary_limit = 65536;
 
 std::uint64_t unbiased_ms() noexcept {
@@ -1106,8 +1124,8 @@ class CrashSession {
             }
             run.started = true;
             ResumeThread(thread.get());
-            // Measured (review D2): stopping the helper mid-dump lets the
-            // target resume, so the S9 limit may end it.
+            // Measured: stopping the helper mid-dump lets the
+            // target resume, so the time limit may end it.
             if (WaitForSingleObject(helper.get(), crash::helper_limit_ms) !=
                 WAIT_OBJECT_0) {
                 run.timed_out = true;
@@ -1168,7 +1186,7 @@ class CrashSession {
             return record_error("crash-thread-foreign", ERROR_INVALID_DATA);
         }
         thread.reset();
-        // Main image range of the child, for RVA-only reporting (C11).
+        // Main image range of the child, for RVA-only reporting.
         HMODULE first = nullptr;
         DWORD needed = 0;
         MODULEINFO module{};
@@ -1308,12 +1326,12 @@ class CrashSession {
         const auto question = *owner;
         delete owner;
 #ifdef TDUR_CRASH_TEST_ANSWER
-        // Review F1, test variants only (crash_tests.cmake): the answer is
+        // Test variants only (crash_tests.cmake): the answer is
         // fixed at compile time and no box is opened, so the launcher fixture
         // runs the question path without a window.
         question->result = TDUR_CRASH_TEST_ANSWER;
 #else
-        // Review D3: no MB_SETFOREGROUND, so the hung game is not made to
+        // No MB_SETFOREGROUND, so the hung game is not made to
         // lose the focus by this box; MB_TOPMOST keeps it visible above a
         // borderless window. Default button: No.
         const int result = MessageBoxW(
@@ -1327,15 +1345,29 @@ class CrashSession {
         if (!dialog_enabled_ || question_)
             return;
         auto question = std::make_shared<Question>();
-        question->title = L"TDU Recompilation: game not responding (PID " +
-                          std::to_wstring(pid_) + L")";
-        question->text =
-            L"The game has not responded for " +
-            std::to_wstring(dog_.current().hung_ms / 1000) +
-            L" seconds. A dump was written for diagnosis.\n\n"
-            L"Close the game now?\n\nYes: the game is closed, the "
-            L"private copy of the save may remain incomplete, your "
-            L"original saves are not touched.\nNo: keep waiting.";
+        const auto seconds = std::to_wstring(dog_.current().hung_ms / 1000);
+        const auto pid_text = std::to_wstring(pid_);
+        if (french_ui()) {
+            question->title =
+                L"Projet Oʻahu : le jeu ne répond plus (PID " + pid_text + L")";
+            question->text =
+                L"Le jeu ne répond plus depuis " + seconds +
+                L" secondes. Un vidage a été écrit pour le diagnostic.\n\n"
+                L"Fermer le jeu maintenant ?\n\nOui : le jeu est fermé, la "
+                L"copie privée de la sauvegarde peut rester incomplète, vos "
+                L"sauvegardes d'origine ne sont pas touchées.\n"
+                L"Non : on attend.";
+        } else {
+            question->title =
+                L"Projet Oʻahu: the game is not responding (PID " + pid_text +
+                L")";
+            question->text =
+                L"The game has not responded for " + seconds +
+                L" seconds. A diagnostic dump was written.\n\n"
+                L"Close the game now?\n\nYes: the game is closed, the private "
+                L"copy of the save may remain incomplete, your original saves "
+                L"are not touched.\nNo: keep waiting.";
+        }
         auto* parameter = new std::shared_ptr<Question>(question);
         HANDLE thread = CreateThread(nullptr, 0, question_thread, parameter, 0,
                                      &question->thread_id);
@@ -1527,7 +1559,12 @@ int launch(const Options& value) {
                     value.test_thresholds);
     // Before any lock or process: also lets antivirus scan the helper now.
     cs.self_check();
-    auto locked = lock_saves(value.source_saves);
+    // Absent only when --allow-missing-source-saves admitted it in options():
+    // without the option, a folder that vanished since is still required.
+    const bool saves_present =
+        !value.allow_missing_source_saves || fs::exists(value.source_saves);
+    auto locked = saves_present ? lock_saves(value.source_saves)
+                                : std::vector<LockedSave>{};
     // Keep the exact image immutable between hash verification and execution.
     // FILE_SHARE_READ permits the loader but refuses writes and replacement.
     Handle locked_executable(
@@ -1688,7 +1725,9 @@ int launch(const Options& value) {
                          &user_time))
         win_error("Read owned process exit timestamp");
     notifications.poll(process.get(), created.dwProcessId);
-    const bool unchanged = same_saves(value.source_saves, locked);
+    const bool unchanged = saves_present
+                               ? same_saves(value.source_saves, locked)
+                               : !fs::exists(value.source_saves);
     std::ostringstream report;
     report << "{\n  \"instrumented_launch\":true,\n"
            << "  \"diagnostic_child_process_limit\":1,\n"
@@ -1716,6 +1755,8 @@ int launch(const Options& value) {
                                             start)
                   .count()
            << ",\n  \"locked_save_files\":" << locked.size()
+           << ",\n  \"source_saves_present_at_start\":"
+           << (saves_present ? "true" : "false")
            << ",\n  \"source_saves_unchanged\":"
            << (unchanged ? "true" : "false") << ",\n  \"owned_pids\":[";
     bool first = true;

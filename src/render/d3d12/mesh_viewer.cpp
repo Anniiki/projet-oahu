@@ -51,7 +51,7 @@ ComPtr<ID3D12Resource> Surface(ID3D12Device* device, uint32_t width,
     description.DepthOrArraySize = 1;
     description.MipLevels = 1;
     description.Format =
-        depth ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+        depth ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_R8G8B8A8_UNORM;
     description.SampleDesc.Count = 1;
     description.Flags = depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
                               : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -186,7 +186,8 @@ class DefaultSamplerHeapFactory final : public MeshSamplerHeapFactory {
 struct MeshViewer::Impl {
     NativeDevice& native;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12PipelineState> pipeline, transparent, mask, reflected,
+        reflectedGlass;
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     ComPtr<ID3D12DescriptorHeap> dsvHeap;
     ComPtr<ID3D12DescriptorHeap> srvHeap;
@@ -195,7 +196,7 @@ struct MeshViewer::Impl {
     uint32_t samplerIncrement{};
     ComPtr<ID3D12Resource> vertexBuffer;
     ComPtr<ID3D12Resource> indexBuffer;
-    ComPtr<ID3D12Resource> depth;
+    ComPtr<ID3D12Resource> depth, offscreen;
     D3D12_VERTEX_BUFFER_VIEW vertices{};
     D3D12_INDEX_BUFFER_VIEW indices{};
     uint32_t indexCount{};
@@ -236,7 +237,7 @@ struct MeshViewer::Impl {
         ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
         std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
         parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[0].Constants.Num32BitValues = 20;
+        parameters[0].Constants.Num32BitValues = 24;
         parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         for (size_t i = 0; i < ranges.size(); ++i) {
             ranges[i].NumDescriptors = 1;
@@ -263,24 +264,103 @@ struct MeshViewer::Impl {
                                           IID_PPV_ARGS(&root)),
               "Create mesh root signature");
         const auto vertex = Compile(R"(
-cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; };
-struct Output { float4 position : SV_Position; float4 color : COLOR0; float3 local : TEXCOORD0; float2 uv : TEXCOORD1; };
+cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; float4 illumination; };
+struct Output { float4 position : SV_Position; float4 color : COLOR0; float3 local : TEXCOORD0; float2 uv : TEXCOORD1; float distanceZ : TEXCOORD2; };
 Output main(float3 position : POSITION, float4 color : COLOR0, float2 uv : TEXCOORD0) {
     Output output;
     output.position = mul(float4(position, 1), transform);
     output.color = color;
     output.local = position;
+    if(options.z==1){
+        output.local=output.position.xyz;
+        output.position=float4(position.xy,0.999999,1);
+    }
+    output.distanceZ = output.position.w;
     output.uv = uv;
     return output;
 })",
                                     "vs_5_0");
         const auto pixel = Compile(R"(
-cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; };
+cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; float4 illumination; };
 Texture2D<float4> source : register(t0);
 SamplerState sourceSampler : register(s0);
-float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local : TEXCOORD0, float2 uv : TEXCOORD1) : SV_Target {
+float hashCell(float2 p) {
+    float3 v = frac(float3(p.xyx)*float3(.1031,.11369,.13787));
+    v += dot(v,v.yzx + 19.19);
+    return frac((v.x+v.y)*v.z);
+}
+float noise2(float2 p) {
+    float2 i=floor(p), f=frac(p);
+    f=f*f*(3-2*f);
+    return lerp(lerp(hashCell(i),hashCell(i+float2(1,0)),f.x),
+                lerp(hashCell(i+float2(0,1)),hashCell(i+1),f.x),f.y);
+}
+float3 daylightSky(float3 ray) {
+    float3 sun=normalize(float3(.45,.48,.76));
+    float glow=saturate(dot(ray,sun));
+    float h=saturate(ray.y);
+    float3 sky=lerp(float3(.81,.90,.96),float3(.055,.32,.67),
+                    1-exp2(-4.3*h));
+    sky+=float3(.38,.28,.18)*pow(glow,12);
+    float2 p=ray.xz*(2.5 / max(.06,h))+float2(3.4,1.7);
+    float n=.5*noise2(p)+.265*noise2(p*2.15)+.15*noise2(p*4.3)
+            +.085*noise2(p*8.6);
+    float cloud=smoothstep(.47,.67,n)*smoothstep(.035,.18,h);
+    sky=lerp(sky,lerp(float3(.74,.82,.91),float3(1,.994,.96),
+                      saturate((.79-n)*4+glow*.48)),cloud);
+    sky+=float3(1,.9,.72)*(pow(glow,220)*.55+smoothstep(.99976,.99988,glow));
+    return sky;
+}
+
+float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local : TEXCOORD0, float2 uv : TEXCOORD1, float distanceZ : TEXCOORD2) : SV_Target {
+    if(options.z==1)return float4(daylightSky(normalize(local)),1);
+    if(options.z==6){
+        float2 delta=uv*2-1;
+        float falloff=saturate(1-dot(delta,delta));
+        return float4(.025,.037,.052,.65*saturate(falloff*2.15));
+    }
+    if(options.z==5){
+        float depth=1/max(position.w,.000001);
+        float2 p=local.xz*(6.2831853/512);
+        float ripple=sin(dot(p,float2(87,264)))+.45*sin(dot(p,float2(251,-81)));
+        float glint=pow(saturate(ripple*.68),8)*exp2(-depth*.011);
+        float3 water=lerp(float3(.018,.47,.54),float3(.025,.25,.45),saturate(depth*.005));
+        water+=float3(.56,.74,.72)*glint;
+        return float4(lerp(water,float3(.81,.90,.96),1-exp2(-depth*.0016)),1);
+    }
     if (options.y > 0.5) {
         color *= source.Sample(sourceSampler, uv);
+    }
+    if(options.z>=2){
+        float3 n=cross(ddx(local),ddy(local));
+        n*=rsqrt(max(dot(n,n),1e-20));
+        float3 sun=normalize(illumination.xyz);
+        float diffuse=abs(dot(n,sun));
+        float3 ambient=lerp(float3(.42,.49,.59),float3(.61,.67,.73),abs(n.y));
+        float3 lit=color.rgb*(ambient+diffuse*float3(.80,.72,.56));
+        if(options.z==7) {
+            float3 tint=lerp(float3(.085,.18,.26),float3(.64,.83,.94),abs(n.y));
+            return float4(lerp(tint,color.rgb,.18),.37);
+        }
+        if(options.z==4) {
+            clip(color.a-.4);
+            if(options.w>0) {
+                // Screen-door crossfade with complementary samples. No
+                // order-dependent blending or frame-number noise.
+                float blend=smoothstep(85.0,165.0,distanceZ);
+                float threshold=frac(52.982 * frac(dot(floor(position.xy),
+                                                       float2(.06711,.005837))));
+                if(options.w==1 && threshold < blend) discard;
+                if(options.w==2 && threshold >= blend) discard;
+            }
+            lit=color.rgb*(float3(.65,.71,.76)+diffuse*float3(.49,.43,.33));
+        }
+        if(options.z==3) {
+            lit+=float3(.067,.119,.17)*pow(abs(n.y),3);
+            lit+=float3(1,.97,.86)*.38*pow(diffuse,28);
+        }
+        float mist=1-exp2(-max(0,1/max(position.w,.000001)-75)*.0023);
+        return float4(lerp(lit,float3(.81,.90,.96),mist),color.a);
     }
     float shade = 1;
     if (options.x > 0.5) {
@@ -332,11 +412,42 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
         pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         pso.NumRenderTargets = 1;
         pso.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
-        pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        pso.DSVFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
         pso.SampleDesc.Count = 1;
         Check(
             device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pipeline)),
             "Create depth-tested mesh pipeline");
+        blend.BlendEnable = TRUE;
+        blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        depthState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        Check(device->CreateGraphicsPipelineState(&pso,
+                                                  IID_PPV_ARGS(&transparent)),
+              "Create translucent mesh pipeline");
+        // Test the exact mirror triangles against the completed main image.
+        blend.BlendEnable = FALSE;
+        blend.RenderTargetWriteMask = 0;
+        depthState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        depthState.StencilEnable = TRUE;
+        depthState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_REPLACE;
+        depthState.BackFace = depthState.FrontFace;
+        Check(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&mask)),
+              "Create mirror mask");
+        blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        depthState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+        depthState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        depthState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
+        depthState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_EQUAL;
+        depthState.BackFace = depthState.FrontFace;
+        Check(
+            device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&reflected)),
+            "Create mirror pipeline");
+        blend.BlendEnable = TRUE;
+        depthState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        Check(device->CreateGraphicsPipelineState(
+                  &pso, IID_PPV_ARGS(&reflectedGlass)),
+              "Create mirror glass pipeline");
     }
 
     void requireReady(std::span<const MeshDraw> draws) const {
@@ -344,19 +455,41 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
             throw std::logic_error(
                 "Mesh viewer requires its own healthy idle command list");
         }
+        validateDraws(draws);
+    }
+
+    void validateDraws(std::span<const MeshDraw> draws) const {
         if (!indexCount) {
             throw std::logic_error("Upload a mesh before drawing");
         }
         if (draws.size() > MeshViewer::MaxDraws) {
             throw std::invalid_argument("Mesh batch exceeds draw budget");
         }
+        bool mirror = false;
         for (const auto& draw : draws) {
+            if (draw.layer == MeshLayer::mirror_mask) {
+                const auto& v = draw.mirror;
+                if (mirror || translucent(draw) ||
+                    !(v.left >= -1 && v.top >= -1 && v.right <= 2 &&
+                      v.bottom <= 2 && v.left < v.right && v.top < v.bottom &&
+                      v.left < 1 && v.top < 1 && v.right > 0 && v.bottom > 0 &&
+                      v.right - v.left <= 1 && v.bottom - v.top <= 1))
+                    throw std::invalid_argument("Invalid mirror mask");
+                mirror = true;
+            }
             if (!draw.index_count || draw.index_count % 3 ||
                 draw.first_index % 3 ||
                 uint64_t(draw.first_index) + draw.index_count > indexCount) {
                 throw std::invalid_argument(
                     "Mesh draw range outside uploaded triangle list");
             }
+            if (static_cast<unsigned>(draw.surface) >
+                static_cast<unsigned>(MeshSurface::glass))
+                throw std::invalid_argument("Unknown mesh surface");
+            const auto& sun = draw.sun;
+            const auto length = std::hypot(sun[0], sun[1], sun[2]);
+            if (!(length > 1e-5f && length < 1e5f))
+                throw std::invalid_argument("Invalid light direction");
             for (const auto value : draw.transform) {
                 if (!std::isfinite(value)) {
                     throw std::invalid_argument(
@@ -517,43 +650,108 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
         // before recording any command that references them, including heaps.
         native.retain(target);
         native.retain(depth.Get());
-        native.retain(vertexBuffer.Get());
-        native.retain(indexBuffer.Get());
-        native.retain(root.Get());
-        native.retain(pipeline.Get());
         native.retain(rtvHeap.Get());
         native.retain(dsvHeap.Get());
-        native.retain(srvHeap.Get());
-        native.retain(samplers.heap.Get());
-        for (const auto& texture : textures) {
-            native.retain(texture.Get());
-        }
         const auto rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
         const auto dsv = dsvHeap->GetCPUDescriptorHandleForHeapStart();
         native.device()->CreateRenderTargetView(target, nullptr, rtv);
         const float background[] = {0, 0, 0, 1};
         commands->ClearRenderTargetView(rtv, background, 0, nullptr);
-        commands->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0,
+        commands->ClearDepthStencilView(
+            dsv, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1, 0, 0,
                                         nullptr);
         commands->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
         const D3D12_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
         const D3D12_RECT scissor{0, 0, LONG(width), LONG(height)};
         commands->RSSetViewports(1, &viewport);
         commands->RSSetScissorRects(1, &scissor);
+        recordBatch(native, commands, draws, samplers, lighting);
+        if (overlay)
+            overlay->record_world(commands, width, height);
+        if (std::ranges::any_of(draws, translucent))
+            recordBatch(native, commands, draws, samplers, lighting, true);
+        auto glass =
+            std::ranges::find(draws, MeshLayer::mirror_mask, &MeshDraw::layer);
+        if (glass != draws.end()) {
+            commands->OMSetStencilRef(1);
+            recordBatch(native, commands, draws, samplers, lighting, false,
+                        MeshLayer::mirror_mask);
+            const auto v = glass->mirror;
+            const float w = float(width), h = float(height);
+            // Fractional viewport extents can drop the last pixel row.
+            // Round outward before clipping. Stencil keeps the exact edge.
+            const float x = std::floor(v.left * w), y = std::floor(v.top * h);
+            const float right = std::ceil(v.right * w),
+                        bottom = std::ceil(v.bottom * h);
+            const D3D12_VIEWPORT rear{x, y, right - x, bottom - y, 0, 1};
+            const D3D12_RECT clip{
+                LONG(std::max(x, 0.f)), LONG(std::max(y, 0.f)),
+                LONG(std::min(right, w)), LONG(std::min(bottom, h))};
+            commands->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0,
+                                            1, &clip);
+            commands->RSSetViewports(1, &rear);
+            commands->RSSetScissorRects(1, &clip);
+            recordBatch(native, commands, draws, samplers, lighting, false,
+                        MeshLayer::reflection);
+            if (overlay)
+                overlay->record_reflection();
+            if (std::ranges::any_of(draws, translucent))
+                recordBatch(native, commands, draws, samplers, lighting, true,
+                            MeshLayer::reflection);
+            commands->OMSetStencilRef(0);
+            commands->RSSetViewports(1, &viewport);
+            commands->RSSetScissorRects(1, &scissor);
+        }
+        if (overlay) {
+            overlay->record(commands, width, height);
+        }
+    }
+
+    static bool translucent(const MeshDraw& draw) {
+        return draw.surface == MeshSurface::shadow ||
+               draw.surface == MeshSurface::glass;
+    }
+    void recordBatch(NativeDevice& scene, ID3D12GraphicsCommandList* commands,
+                     std::span<const MeshDraw> draws,
+                     const PreparedSamplers& samplers, bool lighting,
+                     bool blended = false, MeshLayer layer = MeshLayer::main,
+                     bool prepared = false) const {
+        scene.retain(vertexBuffer.Get());
+        scene.retain(indexBuffer.Get());
+        scene.retain(root.Get());
+        auto* pass = layer == MeshLayer::mirror_mask ? mask.Get()
+                     : layer == MeshLayer::reflection
+                         ? (blended ? reflectedGlass.Get() : reflected.Get())
+                     : blended ? transparent.Get()
+                               : pipeline.Get();
+        scene.retain(pass);
+        scene.retain(srvHeap.Get());
+        scene.retain(samplers.heap.Get());
+        for (const auto& texture : textures) {
+            scene.retain(texture.Get());
+        }
         commands->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[] = {srvHeap.Get(), samplers.heap.Get()};
         commands->SetDescriptorHeaps(UINT(std::size(heaps)), heaps);
-        commands->SetPipelineState(pipeline.Get());
+        commands->SetPipelineState(pass);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         commands->IASetVertexBuffers(0, 1, &vertices);
         commands->IASetIndexBuffer(&indices);
         size_t ordinal = 0;
         for (const auto& draw : draws) {
-            std::array<float, 20> constants{};
+            if (draw.layer != (prepared ? MeshLayer::main : layer) ||
+                translucent(draw) != blended) {
+                ++ordinal;
+                continue;
+            }
+            std::array<float, 24> constants{};
             std::copy(draw.transform.begin(), draw.transform.end(),
                       constants.begin());
             constants[16] = lighting ? 1.0f : 0.0f;
             constants[17] = draw.texture_index ? 1.0f : 0.0f;
+            constants[18] = float(draw.surface);
+            constants[19] = float(draw.detail);
+            std::ranges::copy(draw.sun, constants.begin() + 20);
             commands->SetGraphicsRoot32BitConstants(0, UINT(constants.size()),
                                                     constants.data(), 0);
             const uint32_t textureSlot =
@@ -569,9 +767,6 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
             commands->DrawIndexedInstanced(draw.index_count, 1,
                                            draw.first_index, 0, 0);
             ++ordinal;
-        }
-        if (overlay) {
-            overlay->record(commands, width, height);
         }
     }
 
@@ -865,6 +1060,32 @@ void MeshViewer::prepare_sampler_layout(std::span<const MeshDraw> draws) {
     (void)impl_->prepareSamplers(draws);
 }
 
+void MeshViewer::record_prepared(NativeDevice& scene,
+                                 std::span<const MeshDraw> draws, bool lighting,
+                                 bool reflection) const {
+    const auto& state = *impl_;
+    if (!scene.recording() || scene.faulted() ||
+        scene.device() != state.native.device())
+        throw std::logic_error(
+            "Prepared mesh needs an open pass on its device");
+    state.validateDraws(draws);
+    const auto& layout = *state.samplerCache;
+    if (!state.hasSamplerLayout || draws.size() != layout.drawCount)
+        throw std::logic_error("Missing prepared mesh layout");
+    for (size_t i = 0; i < draws.size(); ++i) {
+        const auto slot = layout.perDraw[i];
+        if (draws[i].texture_index ? slot == Impl::NoTexture ||
+                                         draws[i].sampler != layout.unique[slot]
+                                   : slot != Impl::NoTexture)
+            throw std::logic_error("Changed prepared mesh layout");
+    }
+    if (std::ranges::any_of(draws, Impl::translucent))
+        throw std::invalid_argument("Prepared world batches must be opaque");
+    state.recordBatch(scene, scene.commands(), draws, layout, lighting, false,
+                      reflection ? MeshLayer::reflection : MeshLayer::main,
+                      true);
+}
+
 void MeshViewer::set_overlay(MeshOverlay* overlay) noexcept {
     impl_->overlay = overlay;
 }
@@ -888,6 +1109,24 @@ MeshReadback MeshViewer::render_readback(uint32_t width, uint32_t height,
     std::copy(transform.begin(), transform.end(), draw.transform.begin());
     return render_readback(width, height, std::span(&draw, 1),
                            inspectionLighting);
+}
+
+void MeshViewer::render_offscreen_async(uint32_t width, uint32_t height,
+                                        std::span<const MeshDraw> draws,
+                                        bool inspectionLighting) {
+    (void)ImageBytes(width, height);
+    auto& state = *impl_;
+    state.requireReady(draws);
+    const auto& samplers = state.prepareSamplers(draws);
+    state.ensureDepth(width, height);
+    auto& target = state.offscreen;
+    if (!target || target->GetDesc().Width != width ||
+        target->GetDesc().Height != height)
+        target = Surface(state.native.device(), width, height, false);
+    auto* commands = state.native.beginFrame();
+    state.draw(commands, target.Get(), width, height, draws, samplers,
+               inspectionLighting);
+    (void)state.native.submit();
 }
 
 MeshReadback MeshViewer::render_readback(uint32_t width, uint32_t height,

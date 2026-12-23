@@ -15,6 +15,7 @@ struct Material2DMLimits {
     // Logical owned output, excluding spare capacity/allocator overhead and
     // temporary validation indexes (bounded by the file and count limits).
     std::size_t max_output_bytes = 256U * 1024U * 1024U;
+    bool spot_exterior{};
 };
 
 enum class Material2DMErrorCode {

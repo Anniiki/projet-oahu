@@ -2,11 +2,8 @@
 
 ## Scope and origin
 
-`mod/src/display_backend.cpp` is an original C++ foundation built on the public
-Windows interfaces. It contains no OpenTDU engine code, no decompiled shader and
-no game offset. Its full-screen copy shader is written for this project.
-Earlier OpenTDU-based work only provides a list of behaviors to port; this
-bridge does not mean that the game is recompiled.
+The display bridge uses public Windows interfaces and a full-screen copy
+shader written for this project.
 
 The [Microsoft interoperability specification](https://microsoft.github.io/DirectX-Specs/d3d/TranslationLayerResourceInterop.html)
 describes the On12 factories, retrieval of the D3D12 device and the resource
@@ -68,7 +65,7 @@ ctest --test-dir build-display-backend -C Release -V
 | --- | --- |
 | Mode/cap/tearing policy | All 16 exclusive/support/permission/VSync combinations are verified; fractional, invalid fixed and unlimited caps are covered. |
 | Two real screens | DISPLAY1 and DISPLAY2, initially 160/1 Hz; rectangle migration, decorations, hidden state kept, no focus theft and initial restoration verified. |
-| Host genuinely without focus | 61 phases of the witness's UI pump and network service, 90 physics ticks and 60 logic ticks over 1.00034 s; no abandoned debt. The network service is a scheduling counter, not retail traffic. |
+| Host genuinely without focus | 61 UI pump phases, 90 physics ticks and 60 logic ticks over 1.00034 s. No accumulated debt was dropped. |
 | Hardware On12 | Real On12 QI, D3D12 device and LUID of the Radeon RX 6950 XT; tearing support=1 and maximum aniso=16. |
 | Pixels/resources | Eight 70×38 images with four distinct quadrants, read back in full through D3D12; MSAA 1 then the maximum supported 8, four consecutive reuses per case. Pitch not a multiple of 256, channel order and orientation verified. |
 | Classic D3D9/MANAGED | D3DPOOL_MANAGED texture locked/filled then used by a DrawPrimitiveUP; the 2 048 pixels of the 64×32 quad are exact after D3D12 readback. |
@@ -162,3 +159,13 @@ Finally, no focus loss is faked. The standalone C++ scheduler advances
 without focus, but the original's pause, audio and DirectInput still have
 to be identified at their public calls or proven routines. The bridge writes
 no internal simulation, save, activation or protection state.
+
+## Reusing the resolve surface (23 December 2026)
+
+With anti-aliasing enabled, each frame used to allocate a single-sample surface, resolve the source into it, lend it to D3D12 (`UnwrapUnderlyingResource`), take it back (`ReturnUnderlyingResource`) and release it. After the December 2026 updates on the test system (Windows, `d3d9on12.dll` 10.0.26100.10068 and the AMD driver), the D3D9 worker thread still read the surface after release. The access violation occurred in `d3d9on12!SetCurrentResourceState`.
+
+The bridge now keeps the surface between frames and recreates it only when the size or format changes. It releases the surface before `Reset`, when abandoning a frame and when the game releases its last device reference. The surface references count alongside those used for streaming presentation.
+
+Across 40 runs of `--interop-only` in `tdur_display_backend_test`, access violations fell from 27 before the change to 0 afterwards. The comparison measures the effect of surface lifetime. The underlying cause in Windows remains unknown.
+
+The test still reported `DXGI_ERROR_DEVICE_HUNG` (0x887A0006) in 1 of 40 runs before the change and 3 of 40 afterwards. No link to the surface has been established. Another 80 runs with DRED enabled showed no such error. Its cause remains unknown.

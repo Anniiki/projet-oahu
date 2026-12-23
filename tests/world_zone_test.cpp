@@ -127,6 +127,11 @@ void assembly() {
     check(zone.draws().size() == 1 && zone.draws()[0].texture == 0u &&
               zone.textures().size() == 1 && zone.textures()[0].member == 7,
           "MBNK slot 1 -> MAT -> first cached stage -> candidate");
+    const auto& mat = zone.draws()[0].material;
+    check(mat && mat->key == material::Keys[0] && mat->family &&
+              mat->layer_count == 1,
+          "full MAT key and type-2 family");
+
     check(zone.parts()[0].textured_draws == 1 &&
               zone.parts()[0].triangles == 16,
           "part report counts the textured tile");
@@ -142,7 +147,9 @@ void assembly() {
                            "tile B")
               .has_value(),
           "second tile is assembled");
-    check(zone.parts()[1].unresolved_materials == 1 && !zone.draws()[1].texture,
+    check(zone.parts()[1].unresolved_materials == 1 &&
+              !zone.draws()[1].material && !zone.draws()[1].texture &&
+              zone.draws()[1].miss == ZoneDraw::Miss::binding,
           "unresolved MBNK key leaves the tile untextured and counted");
     check(zone.indices()[zone.draws()[1].first_index] == 15,
           "second tile indices are rebased");
@@ -216,8 +223,12 @@ void layer_list_terrain() {
               .has_value(),
           "type-1 tile is assembled without type-2 bindings");
     check(zone.draws().size() == 1 && zone.draws()[0].texture == 0u &&
-              zone.textures().size() == 1 && zone.textures()[0].member == 9,
+              zone.textures().size() == 1 && zone.textures()[0].member == 9 &&
+              zone.draws()[0].miss == ZoneDraw::Miss::none,
           "first listed LAY key, last registered candidate wins");
+    const auto& mat = zone.draws()[0].material;
+    check(mat && !mat->family && mat->layer_count == 2,
+          "no invented shader key for terrain");
     check(zone.draws()[0].sampler.address_u == MaterialAddressMode::clamp &&
               zone.draws()[0].sampler.address_v == MaterialAddressMode::clamp,
           "declared clamped inspection sampler");
@@ -225,7 +236,8 @@ void layer_list_terrain() {
     check(none.add_terrain(*tile, {0, 0, 0}, 1, &*library, nullptr, "none")
                   .has_value() &&
               !none.draws()[0].texture &&
-              none.parts()[0].unresolved_stages == 1,
+              none.parts()[0].unresolved_stages == 1 &&
+              none.draws()[0].miss == ZoneDraw::Miss::key,
           "no registered key leaves the tile untextured and counted");
 }
 

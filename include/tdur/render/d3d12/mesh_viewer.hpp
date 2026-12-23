@@ -75,6 +75,21 @@ struct MeshReadback {
 // One triangle-list range of the uploaded buffers, with an explicit row-vector
 // local-to-clip matrix. Several draws can reuse the same geometry. The caller
 // decides visibility/LOD; this does not infer the original game's rules.
+enum class MeshSurface {
+    inspection,
+    sky,
+    daylight,
+    enamel,
+    foliage,
+    water,
+    shadow,
+    glass
+};
+enum class MeshLayer { main, mirror_mask, reflection };
+struct MirrorViewport {
+    // Normalized viewport edges, before clipping against the window.
+    float left{}, top{}, right{}, bottom{};
+};
 struct MeshDraw {
     uint32_t first_index{};
     uint32_t index_count{};
@@ -82,16 +97,27 @@ struct MeshDraw {
                                     0, 0, 1, 0, 0, 0, 0, 1};
     std::optional<uint32_t> texture_index{};
     MeshSampler sampler{};
+    MeshSurface surface{MeshSurface::inspection};
+    std::array<float, 3> sun{0.45f, 0.48f, 0.76f};
+    MeshLayer layer{};
+    MirrorViewport mirror{};
+    // Complementary screen-door coverage for two versions of one object.
+    enum class Detail { single, close, distant };
+    Detail detail{};
 };
 
 // Optional pass recorded after the scene draws of a present or readback,
-// into the same RGBA8 UNORM target with the scene's D32 depth view still
+// into the same RGBA8 UNORM target with the scene's D32S8 depth view still
 // bound. The overlay sets its own root signature, heaps, pipeline
 // and viewport, and retains its own objects on the NativeDevice. It must not
 // submit, wait or call back into the viewer.
 class MeshOverlay {
   public:
     virtual ~MeshOverlay() = default;
+    // Optional opaque pages, before the viewer's blended draws.
+    virtual void record_world(ID3D12GraphicsCommandList*, uint32_t, uint32_t) {}
+    // Only while the stencil of the visible mirror is active.
+    virtual void record_reflection() {}
     virtual void record(ID3D12GraphicsCommandList* commands, uint32_t width,
                         uint32_t height) = 0;
 };
@@ -124,6 +150,12 @@ class MeshViewer {
     // rejected input preserves the old collection. Empty clears it. A draw
     // without texture_index keeps the original vertex-color rendering.
     void upload_textures(std::span<const MeshTexture> textures);
+    // After upload and sampler preparation on a dedicated queue, draw
+    // this immutable mesh into the scene owner's open colour/depth pass.
+    // Transform only may change. The scene submission pins the resources.
+    void record_prepared(NativeDevice& scene, std::span<const MeshDraw> draws,
+                         bool inspectionLighting,
+                         bool reflection = false) const;
     // Optional prewarm of the same validated last-layout cache used by draw.
     // Does not record/submit commands. No caller spans are kept. It compares
     // texture presence and samplers, ignoring geometry/transform/texture IDs.
@@ -141,6 +173,10 @@ class MeshViewer {
     [[nodiscard]] MeshReadback render_readback(uint32_t width, uint32_t height,
                                                std::span<const MeshDraw> draws,
                                                bool inspectionLighting = false);
+    // Queue a frame on a persistent offscreen surface without readback.
+    void render_offscreen_async(uint32_t width, uint32_t height,
+                                std::span<const MeshDraw> draws,
+                                bool inspectionLighting);
     // Requires the caller's HWND/swapchain. Depth resources resize with it.
     void present(std::span<const float, 16> transform,
                  bool inspectionLighting = false, bool vsync = true);

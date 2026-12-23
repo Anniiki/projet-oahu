@@ -165,10 +165,15 @@ Material2DM::parse(Bytes bytes, Material2DMLimits limits) {
             if (!roots[i].is(tags[i]))
                 fail(Material2DMErrorCode::unsupported_layout, roots[i].offset,
                      "Unexpected material root order");
-        for (std::size_t i : {3U, 4U})
-            if (roots[i].layout != 16 || roots[i].size != 16)
-                fail(Material2DMErrorCode::unsupported_layout, roots[i].offset,
-                     "Nonempty MTPA/UVAA is not yet supported");
+        // CommonWorld has one MTP. and one UVA. per animated first
+        // slot. Links target payloads after the header. Validate the chain
+        // without interpreting UV animation.
+        if (roots[3].size - 16 != ((roots[4].size - 16) / 32) * 48ULL ||
+            (roots[4].size - 16) % 32)
+            fail(Material2DMErrorCode::unsupported_layout, roots[3].offset,
+                 "Unpaired MTPA/UVAA");
+        const auto motions = reader.children(roots[3], limits.max_layers);
+        const auto animations = reader.children(roots[4], limits.max_layers);
         const auto layers = reader.children(roots[0], limits.max_layers);
         const auto parameters =
             reader.children(roots[1], limits.max_parameters);
@@ -186,7 +191,9 @@ Material2DM::parse(Bytes bytes, Material2DMLimits limits) {
         if (material_count > limits.max_materials)
             fail(Material2DMErrorCode::resource_limit, hash.offset,
                  "Material HASH count exceeds budget");
-        if (material_count != material_children.size() - 1)
+        if (material_count != material_children.size() - 1 &&
+            !(limits.spot_exterior && material_count &&
+              material_count + 2 == material_children.size()))
             fail(Material2DMErrorCode::invalid_hash, hash.offset,
                  "Material HASH does not cover the declared MAT records");
         reader.leaf(roots[5], "REAL");
@@ -216,17 +223,52 @@ Material2DM::parse(Bytes bytes, Material2DMLimits limits) {
                      "Nonzero material reference is missing from REAL");
             return value;
         };
+        std::set<uint32_t> targets, tracks;
+        for (const auto& uv : animations) {
+            reader.leaf(uv, "UVA.", 0x20);
+            targets.insert(uv.offset + 16);
+        }
+        for (const auto& track : motions) {
+            reader.leaf(track, "MTP.", 0x30);
+            if (reader.u32(track.offset + 16) != 1 ||
+                !targets.erase(reference(track.offset + 0x24)))
+                fail(Material2DMErrorCode::invalid_reference, track.offset,
+                     "Expected one distinct UV track");
+            tracks.insert(track.offset + 16);
+        }
+        if (!targets.empty())
+            fail(Material2DMErrorCode::invalid_reference, roots[4].offset,
+                 "Unreferenced UV track");
         Material2DM result;
         std::map<std::uint32_t, std::size_t> layer_indexes, parameter_indexes;
         reader.claim(layers.size(), sizeof(Material2DMLayer), roots[0].offset);
         for (const auto& chunk : layers) {
             reader.leaf(chunk, "LAY.", 0x120);
+            if (!motions.empty() && reader.u32(chunk.offset + 0x3c) &&
+                !tracks.erase(reference(chunk.offset + 0x3c)))
+                fail(Material2DMErrorCode::invalid_reference, chunk.offset,
+                     "Expected distinct MTP reference");
+            if (limits.spot_exterior && !motions.empty()) {
+                const auto count = reader.u32(chunk.offset + 0x1c) & 255U;
+                if (count > 8)
+                    fail(Material2DMErrorCode::unsupported_layout, chunk.offset,
+                         "Too many animated slots");
+                for (uint32_t slot = 1; slot < count; ++slot) {
+                    const auto field = chunk.offset + 0x3c + slot * 32;
+                    if (reader.u32(field) && !tracks.erase(reference(field)))
+                        fail(Material2DMErrorCode::invalid_reference, field,
+                             "Expected distinct secondary MTP reference");
+                }
+            }
             Material2DMLayer layer{chunk.offset, {}};
             std::ranges::copy(reader.payload(chunk),
                               layer.opaque_payload.begin());
             layer_indexes.emplace(chunk.offset, result.layers_.size());
             result.layers_.push_back(std::move(layer));
         }
+        if (!tracks.empty())
+            fail(Material2DMErrorCode::invalid_reference, roots[3].offset,
+                 "Unreferenced MTP");
         reader.claim(parameters.size(), sizeof(Material2DMParameters),
                      roots[1].offset);
         for (const auto& chunk : parameters) {
@@ -235,6 +277,20 @@ Material2DM::parse(Bytes bytes, Material2DMLimits limits) {
             const bool layer_list_form =
                 chunk.size == 0x90 && reader.u32(chunk.offset + 0x10) == 1;
             switch (chunk.size) {
+            case 0x170:
+                if (!limits.spot_exterior)
+                    fail(Material2DMErrorCode::unsupported_layout, chunk.offset,
+                         "Long parameter restricted to spot exteriors");
+                [[fallthrough]];
+            case 0xc0:
+            case 0xe0:
+            case 0x120:
+            case 0x140:
+            case 0x160:
+                if (reader.u32(chunk.offset + 0x10) != 2)
+                    fail(Material2DMErrorCode::unsupported_layout, chunk.offset,
+                         "Expected type-2 scenery or interior parameter");
+                break;
             case 0x60:
             case 0x80:
             case 0xa0:
@@ -320,6 +376,14 @@ Material2DM::parse(Bytes bytes, Material2DMLimits limits) {
                               material.opaque_payload.begin());
             result.materials_.push_back(std::move(material));
             material_records.erase(found);
+        }
+        // Three exterior tables contain one unindexed MAT. Validate its
+        // parameter link, never invent a key or expose it to lookup.
+        for (const auto& record : material_records) {
+            const auto field = record.first + 0xe0;
+            if (!resolve(parameter_indexes, reference(field), field))
+                fail(Material2DMErrorCode::invalid_reference, field,
+                     "Unindexed MAT needs a declared parameter");
         }
         if (!std::ranges::includes(known_fields, relocations))
             fail(Material2DMErrorCode::unsupported_layout, roots[5].offset,

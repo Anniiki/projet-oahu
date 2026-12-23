@@ -417,6 +417,11 @@ add_library(tdur_drive_vehicle STATIC src/physics/drive_vehicle.cpp)
 target_link_libraries(tdur_drive_vehicle PUBLIC tdur_adaptive_automatic)
 tdur_compile_options(tdur_drive_vehicle)
 
+add_library(tdur_contacts STATIC src/assets/static_shapes.cpp src/world/contact_field.cpp)
+target_include_directories(tdur_contacts PUBLIC include)
+target_link_libraries(tdur_contacts PUBLIC tdur_drive_vehicle)
+tdur_compile_options(tdur_contacts)
+
 # Physical data of the cars: reader of the data files, catalog of a
 # game copy, tuning of the inspection model and its straight-line bench.
 add_library(tdur_car_physics STATIC src/assets/car_physics.cpp)
@@ -626,6 +631,26 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+
+    add_executable(sector_ground_audit EXCLUDE_FROM_ALL tests/sector_ground_audit.cpp)
+    target_link_libraries(sector_ground_audit PRIVATE tdur_world_zone tdur_terrain_field)
+    tdur_compile_options(sector_ground_audit)
+
+    add_executable(sector_window_test tests/sector_window_test.cpp)
+    target_link_libraries(sector_window_test PRIVATE tdur_world_zone)
+    tdur_compile_options(sector_window_test)
+    add_test(NAME sector_window_coverage COMMAND sector_window_test)
+
+    add_executable(contact_field_test tests/contact_field_test.cpp)
+    target_link_libraries(contact_field_test PRIVATE tdur_contacts tdur_assets)
+    tdur_compile_options(contact_field_test)
+    add_test(NAME native_contacts COMMAND contact_field_test)
+
+    add_executable(vehicle_views_test tests/vehicle_views_test.cpp)
+    target_link_libraries(vehicle_views_test PRIVATE tdur_chase_camera)
+    tdur_compile_options(vehicle_views_test)
+    add_test(NAME vehicle_views_pc COMMAND vehicle_views_test)
+
     add_executable(profile_menu_core_test tests/profile_menu_core_test.cpp)
     target_link_libraries(profile_menu_core_test PRIVATE tdur_profile_menu_core)
     tdur_compile_options(profile_menu_core_test)
@@ -1606,3 +1631,8 @@ endif()
 
 # Native driving HUD of the x64 client.
 include(cmake/native_hud.cmake)
+
+# Launcher of Projet Oahu and its signed updates (x64 only).
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_subdirectory(src/launcher)
+endif()

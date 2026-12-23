@@ -49,6 +49,7 @@ game::CarPhysicsCatalog catalog_of() {
         {{"REF", "900003"},
          {"Car_File_Name", "7002"},
          {"ID_Car", "503"},
+         {"Camera", "-1"},
          {"Default_Rims", "910009"}},
         {{"REF", "900004"}, {"Car_File_Name", "7004"}, {"Width", "x"}},
         {{"REF", "900005"}, {"Car_File_Name", "7999"}, {"ID_Car", "505"}},
@@ -72,6 +73,8 @@ void selection() {
     check(a && (*a)->row == 0 && (*a)->file_name == "Synth_A" &&
               (*a)->chassis.car_id == 501 && (*a)->drivetrain.weight_kg == 1250,
           "unique name found, case ignored");
+    check(a && (*a)->camera == 901u,
+          "camera from named column, distinct from car id");
     check(a && (*a)->rims && (*a)->rims->front.largeur == 245 &&
               (*a)->rims->rear.hauteur == 35,
           "Default_Rims joined to TDU_Rims");
@@ -81,6 +84,8 @@ void selection() {
     const auto by_id = catalog.find("Synth_B", 503);
     check(by_id && (*by_id)->row == 2 && !(*by_id)->rims,
           "ID_Car selects the row; an absent rims REF leaves no rims");
+    check(by_id && !(*by_id)->camera,
+          "negative camera does not fall back to car id");
     check(!catalog.find("Synth_B", 999), "an ID_Car of another name refused");
     check(!catalog.find("Synth_D", std::nullopt), "the refused row is absent");
     check(catalog.named("Synth_B").size() == 2 && catalog.named("").empty(),
@@ -148,8 +153,30 @@ void curve_through_catalog() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2) {
+            const std::filesystem::path root(argv[1]);
+            auto db = game::CarPhysicsCatalog::load(
+                root / "TestDriveUnlimited.exe", root / "Euro/Bnk");
+            if (!db)
+                return 2;
+            size_t assigned = 0, distinct = 0;
+            for (auto& row : db->entries()) {
+                if (!row.camera)
+                    continue;
+                assigned++;
+                distinct += *row.camera != row.chassis.car_id;
+                if (*row.camera == 118 || *row.camera == 266 ||
+                    row.file_name == "TT_Cpe_QS")
+                    std::cout << row.file_name << " " << row.chassis.car_id
+                              << " camera " << *row.camera << "\n";
+            }
+            std::cout << assigned << " assigned, " << distinct
+                      << " different from ID_Car\n";
+            const auto tt = db->find("TT_Cpe_QS", 236);
+            return tt && (*tt)->camera == 236u ? 0 : 3;
+        }
         selection();
         key_window();
         curve_through_catalog();

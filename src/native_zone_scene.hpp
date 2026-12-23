@@ -223,11 +223,12 @@ inline Material
 LoadMaterials(Refusals& refusals,
               std::optional<std::span<const std::byte>> bytes,
               std::span<const assets::MaterialTextureResource> first,
-              std::span<const assets::MaterialTextureResource> second) {
+              std::span<const assets::MaterialTextureResource> second,
+              assets::Material2DMLimits limits = {}) {
     Material result;
     if (!bytes)
         return result;
-    auto library = assets::Material2DM::parse(*bytes);
+    auto library = assets::Material2DM::parse(*bytes, limits);
     if (!library) {
         ++refusals["Material2DM: " + library.error().detail];
         return result;
@@ -259,6 +260,17 @@ struct ZoneLoad {
     std::vector<std::string> absent;
     std::uint32_t skipped_nodes{};
     Refusals refusals;
+    // Tokens are local to this assembly. Multiple buildings on the same
+    // page share sector and common textures, including their upload slots.
+    using Bank = std::shared_ptr<const assets::BankArchive>;
+    using Resources = std::vector<assets::MaterialTextureResource>;
+    std::map<Bank, Resources> registered;
+    const Resources& resources(const Bank& bank) {
+        auto [it, fresh] = registered.try_emplace(bank);
+        if (fresh)
+            it->second = zone.register_textures(bank);
+        return it->second;
+    }
 };
 inline void LoadSectors(ZoneLoad& load, BankCache& banks,
                         const std::vector<world::SectorLocation>& located,
@@ -267,8 +279,8 @@ inline void LoadSectors(ZoneLoad& load, BankCache& banks,
     auto& zone = load.zone;
     std::vector<assets::MaterialTextureResource> common;
     if (roads && common_textures)
-        common = zone.register_textures(
-            banks.open("Level/" + level + "/CommonWorld.bnk"));
+        common =
+            load.resources(banks.open("Level/" + level + "/CommonWorld.bnk"));
     for (const auto& location : located) {
         SectorReport report;
         report.location = location;
@@ -280,7 +292,7 @@ inline void LoadSectors(ZoneLoad& load, BankCache& banks,
             continue;
         }
         const auto bank = banks.open(report.bank);
-        const auto own = zone.register_textures(bank);
+        const auto& own = load.resources(bank);
         const auto scene = Member(*bank, location.name + ".3DD");
         const auto geometry = Member(*bank, location.name + ".3DG");
         if (!scene || !geometry)
@@ -471,7 +483,8 @@ struct GpuTextures {
     std::uint64_t bytes{};
 };
 inline GpuTextures DecodeTextures(std::span<const world::ZoneTexture> textures,
-                                  std::uint32_t max_size) {
+                                  std::uint32_t max_size,
+                                  size_t scenery_start = SIZE_MAX) {
     using d3d12::MeshViewer;
     GpuTextures result;
     const std::uint32_t per_texture =
@@ -486,10 +499,12 @@ inline GpuTextures DecodeTextures(std::span<const world::ZoneTexture> textures,
         const auto view = assets::Texture2DBView::parse(*bytes);
         if (!view)
             throw std::runtime_error("Texture2DB: " + view.error().detail);
+        const auto cap = result.decoded.size() >= scenery_start
+                             ? std::min(max_size, 256u)
+                             : max_size;
         std::uint32_t first = 0;
         while (first + 1 < view->mip_count() &&
-               std::max(view->width() >> first, view->height() >> first) >
-                   max_size)
+               std::max(view->width() >> first, view->height() >> first) > cap)
             ++first;
         const auto last = std::min(
             view->mip_count(),

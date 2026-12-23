@@ -1,12 +1,12 @@
 #pragma once
 
 // Hang decisions of the owned launcher, without any Windows API, so
-// that every rule is tested on a simulated timeline (TH1). Rules R1 to R8
+// that every rule is tested on a simulated timeline. Decision rules
 // (watchdog_core.cpp), with two corrections from the safety review:
-// - D4: the question and the automatic stop wait while the window is
+// - The question and the automatic stop wait while the window is
 //   minimized (an Alt+Tab away from the game is not a hang);
 //   dumps still happen;
-// - D5: an answer names the episode it was asked for; a late answer is
+// - An answer names the episode it was asked for; a late answer is
 //   recorded on that episode and never stops another one.
 
 #include <array>
@@ -19,13 +19,13 @@ namespace tdur::launcher::watchdog {
 enum class Policy { dump_only, ask, stop };
 
 struct Thresholds {
-    std::uint32_t dump_after_ms = 15000;       // S3
-    std::uint32_t ask_after_ms = 60000;        // S4
-    std::uint32_t stop_after_ms = 120000;      // S5
-    std::uint32_t beat_dump_after_ms = 120000; // S6
-    std::uint32_t max_step_ms = 2000;          // S7
-    std::uint32_t max_hang_dumps = 4;          // S11
-    std::uint32_t max_episodes = 64;           // S11
+    std::uint32_t dump_after_ms = 15000;
+    std::uint32_t ask_after_ms = 60000;
+    std::uint32_t stop_after_ms = 120000;
+    std::uint32_t beat_dump_after_ms = 120000;
+    std::uint32_t max_step_ms = 2000;
+    std::uint32_t max_hang_dumps = 4;
+    std::uint32_t max_episodes = 64;
 };
 
 struct Sample {

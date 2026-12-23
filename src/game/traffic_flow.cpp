@@ -67,18 +67,24 @@ TrafficFlow::create(const world::TrafficLanes& lanes,
         TrafficFlow flow(lanes, params);
         flow.models_.assign(models.begin(), models.end());
         flow.factors_.assign(speed_factors.begin(), speed_factors.end());
-        double total = 0;
         for (std::uint32_t i = 0; i < lanes.paths().size(); ++i) {
             const auto& path = lanes.paths()[i];
             if (path.kind != world::TrafficPath::Kind::road_lane ||
                 path.length() < 1.0)
                 continue;
-            total += path.length();
-            flow.road_lanes_.push_back(i);
-            flow.lane_weights_.push_back(total);
+            const auto& p = path.points.front();
+            Bounds b{p[0], p[0], p[2], p[2]};
+            for (const auto& point : path.points) {
+                b.left = std::min(b.left, point[0]);
+                b.right = std::max(b.right, point[0]);
+                b.near_z = std::min(b.near_z, point[2]);
+                b.far_z = std::max(b.far_z, point[2]);
+            }
+            flow.bounds_.emplace_back(i, b);
         }
-        if (flow.road_lanes_.empty())
+        if (flow.bounds_.empty())
             return std::unexpected("No road lane in the traffic area");
+        flow.index_lanes();
         flow.on_path_.resize(lanes.paths().size());
         flow.cars_.resize(count);
         for (auto& car : flow.cars_) {
@@ -92,9 +98,31 @@ TrafficFlow::create(const world::TrafficLanes& lanes,
     }
 }
 
+// Keep the full graph and the current cars. Rebuild only the weighted
+// spawn list when the player has consumed the 128 m safety margin.
+void TrafficFlow::index_lanes() {
+    indexed_x_ = params_.centre_x;
+    indexed_z_ = params_.centre_z;
+    const auto r = params_.area_radius + 128;
+    road_lanes_.clear();
+    lane_weights_.clear();
+    double total = 0;
+    for (const auto& [i, b] : bounds_) {
+        if (params_.follow_player &&
+            (b.right < indexed_x_ - r || b.left > indexed_x_ + r ||
+             b.far_z < indexed_z_ - r || b.near_z > indexed_z_ + r))
+            continue;
+        total += lanes_->paths()[i].length();
+        road_lanes_.push_back(i);
+        lane_weights_.push_back(total);
+    }
+}
+
 bool TrafficFlow::spawn(TrafficCar& car,
                         const std::optional<TrafficObstacle>& player) {
     car.active = false;
+    if (road_lanes_.empty())
+        return false;
     for (int attempt = 0; attempt < 64; ++attempt) {
         const double pick = uniform() * lane_weights_.back();
         const auto it =
@@ -203,7 +231,19 @@ void TrafficFlow::step(double dt, std::optional<TrafficObstacle> player) {
     if (!(dt > 0))
         return;
     ++stats_.steps;
-    for (auto& list : on_path_) {
+    if (params_.follow_player && player) {
+        params_.centre_x = player->position[0];
+        params_.centre_z = player->position[2];
+        if (std::abs(params_.centre_x - indexed_x_) >= 128 ||
+            std::abs(params_.centre_z - indexed_z_) >= 128)
+            index_lanes();
+    }
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        if (!cars_[i].active)
+            continue;
+        auto& list = on_path_[cars_[i].path];
+        if (list.size() < 2 || *std::ranges::min_element(list) != i)
+            continue;
         std::ranges::sort(list, [&](std::uint32_t a, std::uint32_t b) {
             return cars_[a].s < cars_[b].s ||
                    (cars_[a].s == cars_[b].s && a < b);

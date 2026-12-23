@@ -80,7 +80,7 @@ struct ConstraintTrace {
     std::vector<SIZE> sizes;   // WM_SIZE client size
 } trace;
 
-// C2: the backend whose constraint the witness procedure applies, read
+// The backend whose constraint the witness procedure applies, read
 // through its owner like display_hooks.cpp reads ctx->backend (null while
 // the backend is being destroyed), and the backend's correction lines.
 std::unique_ptr<DisplayBackend>* constrained = nullptr;
@@ -619,7 +619,7 @@ void WindowOperationScopeTest() {
                     BridgeOwnedFrom(beforeRepair),
                 "a borderless repair is internal");
         // A call the host makes from its WM_SIZE handler while the bridge
-        // changes mode is the host's, at every depth (C3 internal=0).
+        // changes mode is the host's, at every depth (internal=0).
         host = {};
         host.react_to_size = true;
         const auto beforeReaction = trace.internal_changing.size();
@@ -699,7 +699,7 @@ void BorderlessConstraintTest() {
     constrained = nullptr;
     display.reset();
 
-    // Negative witness: the same gestures with C2 disabled.
+    // Negative witness: the same gestures with constraints disabled.
     backendLines.clear();
     display = std::make_unique<DisplayBackend>(window.value,
                                                ConstraintPreferences(false));
@@ -711,7 +711,7 @@ void BorderlessConstraintTest() {
     SetWindowLongPtrW(window.value, GWL_STYLE, WS_OVERLAPPEDWINDOW);
     Require(Sized(Rectangle(window.value), 320, 240) &&
                 display->corrections().constrained == 0,
-            "witness: without C2 the foreign size is applied");
+            "witness: without constraints the foreign size is applied");
     display->wait_for_frame();
     Require(SameRectangle(Rectangle(window.value), bounds) &&
                 LinesStartingWith("display-borderless-repaired style=1 "
@@ -884,9 +884,9 @@ void CorrectionStormTest() {
             "storm test keeps the foreground");
 }
 
-// D1 of the review: the host shrinks its window in reaction to the
+// The host shrinks its window in reaction to the
 // bridge's WM_SIZE, or rewrites the bridge's own borderless request. Before
-// the fix both escaped C2 during set_mode and every repair.
+// the fix both escaped constraints during set_mode and every repair.
 void HostReactionConstraintTest() {
     ConstraintWindow window;
     const auto foreground = GetForegroundWindow();
@@ -907,7 +907,7 @@ void HostReactionConstraintTest() {
     Require(Sized(Rectangle(window.value), 320, 240) &&
                 display->corrections().constrained == 0,
             "reaction: a windowed target leaves the host's size alone");
-    // 2. Back to borderless while the host reacts (C2 reproduction, step 2).
+    // 2. Back to borderless while the host reacts (reproduction, step 2).
     const auto before = host.reactions;
     display->set_mode(WindowMode::borderless);
     Require(host.reactions > before && host.reactions_during_bridge == 0,
@@ -918,7 +918,7 @@ void HostReactionConstraintTest() {
         display->corrections().constrained == 1 &&
             LinesStartingWith((position + " n=1 bridge=reaction").c_str()) == 1,
         "reaction: one constraint line naming the host reaction");
-    // 3. A shrink C2 cannot see, then the repair (C2 reproduction, step 3).
+    // 3. A shrink the constraint cannot see, then the repair (reproduction, step 3).
     Require(SetWindowPos(window.value, nullptr, 0, 0, 320, 240,
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
                              SWP_NOSENDCHANGING) != FALSE,
@@ -981,7 +981,7 @@ void HostReactionConstraintTest() {
             "reaction test neither shows nor focuses the witness");
 }
 
-// Review (tests, D1): the shared line budget of one backend, past 16
+// The shared line budget of one backend, past 16
 // corrections, and the final summary that keeps every counter.
 void BoundedCorrectionLinesTest() {
     ConstraintWindow window;
@@ -1064,7 +1064,7 @@ void PaceAndUnfocusedHostTest() {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto previous = start;
-    uint64_t networkPhase = 0;
+    uint64_t servicePhase = 0;
     uint64_t uiPhase = 0;
     for (unsigned frame = 0; frame < 61; ++frame) {
         display.wait_for_frame();
@@ -1081,9 +1081,9 @@ void PaceAndUnfocusedHostTest() {
             DispatchMessageW(&message);
         }
         ++uiPhase;
-        // A source-owned network service phase; this counter does not claim
-        // to exercise retail network traffic or its internal simulation.
-        ++networkPhase;
+        // This fixture counts a local service phase. It does not
+        // exercise the game's services or simulation.
+        ++servicePhase;
         while (scheduler.next_tick()) {
         }
         Require(!display.state().window_has_foreground,
@@ -1097,12 +1097,12 @@ void PaceAndUnfocusedHostTest() {
     Require(snapshot.physics_ticks >= 80 && snapshot.logic_ticks >= 53,
             "host simulation advances without focus");
     Require(snapshot.caught_up(), "no discarded simulation debt");
-    Require(networkPhase == 61 && uiPhase == 61,
-            "UI and network phases not skipped");
+    Require(servicePhase == 61 && uiPhase == 61,
+            "UI and service phases not skipped");
     std::cout << "unfocused_host seconds=" << elapsed
               << " physics=" << snapshot.physics_ticks
               << " logic=" << snapshot.logic_ticks << " ui=" << uiPhase
-              << " network_phase=" << networkPhase << "\n";
+              << " service_phase=" << servicePhase << "\n";
 }
 
 constexpr std::array<D3DCOLOR, 4> Colors{
@@ -1158,12 +1158,14 @@ void CheckPattern(const DisplayPixels& pixels, UINT width, UINT height,
     Require(true, "all independent quadrant pixels match");
 }
 
-void InteropTest(bool maximumQuality) {
+void InteropTest(bool maximumQuality, bool flux = false) {
     Window window;
     DisplayPreferences preferences;
     preferences.mode = WindowMode::windowed;
     preferences.cap = FrameCapMode::unlimited;
     preferences.maximum_reference_quality = maximumQuality;
+    // The same checks through the flux presentation.
+    preferences.present_flux = flux;
     DisplayBackend display(window.value, preferences);
     constexpr UINT width = 70;
     constexpr UINT height = 38;
@@ -1201,6 +1203,25 @@ void InteropTest(bool maximumQuality) {
         // This reuse after ReturnUnderlyingResource catches missing fences or
         // stale descriptor/resource lifetimes on the next independently drawn
         // frame.
+    }
+    // The resolve target of an antialiased source is kept between blits
+    // (created and released around each one, its returned checkout was read
+    // after free by the D3D9 worker thread), then given back with the
+    // device's references and created again by the next blit.
+    if (state.reference_msaa_samples > 1) {
+        const auto kept = display.flux_device_references();
+        Require(kept > 0, "resolve target kept with its device reference");
+        display.release_flux_references();
+        Require(display.flux_device_references() == 0,
+                "resolve target released with the device's references");
+        Pattern(display.reference_device(), width, height, 3);
+        CheckPattern(display.readback_surface9(display.reference_target()),
+                     width, height, 3);
+        // With the present flux, `kept` also counts its slots, which only a
+        // present creates again.
+        const auto again = display.flux_device_references();
+        Require(again > 0 && again <= kept,
+                "resolve target created again by the next blit");
     }
     const auto presented = display.state();
     Require(!presented.exclusive_active,
@@ -1265,6 +1286,187 @@ void InteropTest(bool maximumQuality) {
     Pattern(display.reference_device(), width, height, 2);
     Require(SUCCEEDED(display.present_surface9(display.reference_target())),
             "present after windowed ResizeBuffers");
+}
+
+// Sites marked by the backend through a probe.
+struct SiteTrace {
+    std::vector<std::uint32_t> sites;
+};
+void TraceSite(void* context, std::uint32_t site) noexcept {
+    try {
+        static_cast<SiteTrace*>(context)->sites.push_back(site);
+    } catch (...) {
+    }
+}
+bool Visited(const SiteTrace& marks, std::uint32_t site) {
+    return std::find(marks.sites.begin(), marks.sites.end(), site) !=
+           marks.sites.end();
+}
+
+// The flux presentation on this machine's D3D9On12. Call n shows
+// the image of call n - 1 (copied by D3D9 before the next redraw), the
+// game's surface is never changed, a mode change and a Reset drain it, the
+// sites are marked in order, the GPU stamps come back three calls later and
+// the cap waits at its deadline, right before DXGI.
+void FluxTest(bool maximumQuality) {
+    Window window;
+    DisplayPreferences preferences;
+    preferences.mode = WindowMode::windowed;
+    preferences.cap = FrameCapMode::unlimited;
+    preferences.maximum_reference_quality = maximumQuality;
+    preferences.present_flux = true;
+    DisplayBackend display(window.value, preferences);
+    constexpr UINT width = 70;
+    constexpr UINT height = 38;
+    display.create_reference_device(width, height);
+    auto state = display.state();
+    Require(state.present_flux_requested && state.present_flux_active,
+            "flux requested and active");
+    auto* device = display.reference_device();
+    auto* target = display.reference_target();
+    Pattern(device, width, height, 0);
+    Require(display.present_surface9(target) == S_FALSE,
+            "first flux call has nothing to show");
+    bool noCopyYet = false;
+    try {
+        (void)display.readback_last_copy();
+    } catch (const DisplayError&) {
+        noCopyYet = true;
+    }
+    Require(noCopyYet, "no flux copy before the second call");
+    Require(display.flux_device_references() > 0,
+            "flux slots hold device references");
+    for (unsigned phase = 1; phase <= 5; ++phase) {
+        // The game draws its next image right after the previous call.
+        Pattern(device, width, height, phase);
+        Require(SUCCEEDED(display.present_surface9(target)),
+                "flux presentation or occlusion status");
+        CheckPattern(display.readback_last_copy(), width, height, phase - 1);
+        CheckPattern(display.readback_surface9(target), width, height, phase);
+    }
+    state = display.state();
+    Require(state.present_flux_active && state.flux_refusal == S_OK,
+            "flux still active, never refused");
+    Require(state.flux_presents == 5 && state.flux_skipped == 1,
+            "five flux presentations after one skipped call");
+    Require(state.last_present.sync_interval == 0, "flux keeps sync0");
+    // A mode change drains the frames in flight and goes on.
+    display.set_mode(WindowMode::borderless);
+    Pattern(device, width, height, 6);
+    Require(SUCCEEDED(display.present_surface9(target)),
+            "flux present after borderless ResizeBuffers");
+    CheckPattern(display.readback_last_copy(), width, height, 5);
+    display.set_mode(WindowMode::windowed);
+    // What a Reset and the device's last Release do: the checkout
+    // returned, the slots released, then a new start. (The reference
+    // fixture's own Reset releases its target, so it is not used here.)
+    display.release_flux_references();
+    Require(display.flux_device_references() == 0,
+            "no flux slot kept after the release");
+    Pattern(device, width, height, 7);
+    Require(display.present_surface9(target) == S_FALSE,
+            "first call after the release has nothing to show");
+    Pattern(device, width, height, 0);
+    Require(SUCCEEDED(display.present_surface9(target)),
+            "second call after the release presents");
+    CheckPattern(display.readback_last_copy(), width, height, 7);
+    // Profiled calls: the sites in order, our objects named, the GPU
+    // stamps of the frame context three calls back.
+    bool deferredSeen = false;
+    for (unsigned call = 0; call < 4; ++call) {
+        SiteTrace marks;
+        PresentProbe probe;
+        probe.mark = TraceSite;
+        probe.mark_context = &marks;
+        Pattern(device, width, height, call);
+        display.wait_for_frame(&probe);
+        Require(SUCCEEDED(display.present_surface9(target, &probe)),
+                "profiled flux presentation");
+        Require(probe.flux && !probe.flux_skipped, "probe marks the flux");
+        Require(probe.copy_fence == display.fence12() && probe.copy_event &&
+                    probe.pacing_timer,
+                "probe names our own objects");
+        const std::array<std::uint32_t, 8> order{
+            present_site::monitor, present_site::prepare, present_site::ret,
+            present_site::stretch, present_site::unwrap,  present_site::record,
+            present_site::exec,    present_site::dxgi};
+        std::size_t at = 0;
+        for (const auto site : marks.sites)
+            if (at < order.size() && site == order[at])
+                ++at;
+        Require(at == order.size(), "flux sites marked in order");
+        Require(marks.sites.back() == present_site::hook,
+                "the hook's site again at the end");
+        Require(!Visited(marks, present_site::fence),
+                "no synchronous fence wait in flux");
+        Require(probe.unwrap_end != 0 && probe.submit_end >= probe.unwrap_end &&
+                    probe.dxgi_end >= probe.fence_end,
+                "flux stamps in order");
+        if (probe.gpu_deferred) {
+            deferredSeen = true;
+            Require(probe.gpu_valid && probe.gpu_end >= probe.gpu_begin &&
+                        probe.execute_start != 0,
+                    "deferred GPU stamps of an earlier frame");
+        }
+    }
+    Require(deferredSeen, "GPU stamps read back after the frame's fence");
+    Require(display.state().present_flux_active, "flux active at the end");
+    // The destructor returns the checkout and releases the slots.
+}
+
+// With a cap, the flux decides in wait_for_frame and waits at the
+// deadline right before DXGI, after the copy was submitted.
+void FluxDeadlineTest() {
+    Window window;
+    DisplayPreferences preferences;
+    preferences.mode = WindowMode::windowed;
+    preferences.cap = FrameCapMode::fixed;
+    // A long period: a busy machine must not eat the deadline before the call.
+    preferences.fixed_fps = 10;
+    preferences.maximum_reference_quality = false;
+    preferences.present_flux = true;
+    DisplayBackend display(window.value, preferences);
+    constexpr UINT width = 64;
+    constexpr UINT height = 32;
+    display.create_reference_device(width, height);
+    auto* device = display.reference_device();
+    auto* target = display.reference_target();
+    for (unsigned call = 0; call < 2; ++call) {
+        Pattern(device, width, height, call);
+        display.wait_for_frame();
+        Require(SUCCEEDED(display.present_surface9(target)),
+                "flux call before the deadline test");
+    }
+    LARGE_INTEGER frequency{}, before{}, after{};
+    QueryPerformanceFrequency(&frequency);
+    SiteTrace marks;
+    PresentProbe probe;
+    probe.mark = TraceSite;
+    probe.mark_context = &marks;
+    Pattern(device, width, height, 2);
+    QueryPerformanceCounter(&before);
+    display.wait_for_frame(&probe);
+    Require(SUCCEEDED(display.present_surface9(target, &probe)),
+            "flux call at the deadline");
+    QueryPerformanceCounter(&after);
+    const double decided =
+        static_cast<double>(probe.pacing_end - before.QuadPart) /
+        static_cast<double>(frequency.QuadPart);
+    const double total = static_cast<double>(after.QuadPart - before.QuadPart) /
+                         static_cast<double>(frequency.QuadPart);
+    Require(probe.pacing_action == 1, "the deadline was ahead");
+    Require(decided < 0.030, "no wait in wait_for_frame with the flux");
+    Require(total > 0.040, "the wait happened before DXGI");
+    const auto pace =
+        std::find(marks.sites.begin(), marks.sites.end(), present_site::pace);
+    const auto exec =
+        std::find(marks.sites.begin(), marks.sites.end(), present_site::exec);
+    const auto dxgi =
+        std::find(marks.sites.begin(), marks.sites.end(), present_site::dxgi);
+    Require(pace != marks.sites.end() && exec < pace && pace < dxgi,
+            "the cap waits after the submission, before DXGI");
+    std::cout << "flux_deadline decided_ms=" << decided * 1000
+              << " total_ms=" << total * 1000 << "\n";
 }
 
 void ClassicManagedTest() {
@@ -1361,7 +1563,7 @@ void ClassicManagedTest() {
 void VisibleExclusiveTest() {
     Window window;
     SetWindowTextW(window.value,
-                   L"TDU reconstruction - D3D9On12 witness (no game)");
+                   L"TDU reconstruction - D3D9On12 test (no game)");
     DisplayPreferences preferences;
     preferences.mode = WindowMode::borderless;
     preferences.maximum_reference_quality = false;
@@ -1451,11 +1653,14 @@ int main(int argc, char** argv) {
             argc > 1 && std::string_view(argv[1]) == "--interop-only";
         const bool visibleExclusive =
             argc > 1 && std::string_view(argv[1]) == "--exclusive-visible";
+        // The flux presentation alone.
+        const bool fluxOnly =
+            argc > 1 && std::string_view(argv[1]) == "--flux-only";
         // The window suite shows witness windows on the monitors and needs an
         // unchanged foreground for its whole run: it fails, and disturbs the
         // user, when someone works at the station. Opt-in only, for runs
         // without a user (CTest reports the skip, SKIP_RETURN_CODE 77).
-        if (!visibleExclusive && !interopOnly) {
+        if (!visibleExclusive && !interopOnly && !fluxOnly) {
             std::array<wchar_t, 4> optIn{};
             const auto length = GetEnvironmentVariableW(
                 L"TDUR_TESTS_PREMIER_PLAN", optIn.data(),
@@ -1470,7 +1675,13 @@ int main(int argc, char** argv) {
         }
         SetProcessDpiAwarenessContext(
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if (visibleExclusive) {
+        if (fluxOnly) {
+            FluxTest(false);
+            FluxTest(true);
+            FluxDeadlineTest();
+            InteropTest(false, true);
+            InteropTest(true, true);
+        } else if (visibleExclusive) {
             VisibleExclusiveTest();
         } else if (!interopOnly) {
             PolicyTest();
@@ -1486,7 +1697,7 @@ int main(int argc, char** argv) {
             BoundedCorrectionLinesTest();
             PaceAndUnfocusedHostTest();
         }
-        if (!visibleExclusive && !windowsOnly) {
+        if (!visibleExclusive && !windowsOnly && !fluxOnly) {
             InteropTest(false);
             InteropTest(true);
             ClassicManagedTest();

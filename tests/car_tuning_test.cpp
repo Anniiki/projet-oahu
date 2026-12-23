@@ -180,6 +180,33 @@ void data_only_and_layouts() {
               source_is(*a, "front_drive_share", TuningSource::inspection) &&
               near(*a->wheel_radius_m, 0.2413 + (0.098 + 0.09625) / 2),
           "four wheels: split stays inspection, mean radius");
+    for (const auto token :
+         {"54356917", "58356917", "56356917", "55356917", "1234"}) {
+        auto sample =
+            car_of({{"Drive", token}, {"Transmission_Primacy", "40"}});
+        const auto mapped =
+            tune_from_car_data({&sample.drivetrain, &sample.chassis});
+        const auto exact =
+            tune_from_car_data({&sample.drivetrain, &sample.chassis}, {false});
+        const auto layout = drive_layout_of_token(token);
+        if (layout == DriveLayout::four_wheels) {
+            check(mapped && near(mapped->tuning.front_drive_share, .4) &&
+                      source_is(*mapped, "front_drive_share",
+                                TuningSource::reading),
+                  "primacy on AWD only");
+            check(exact && near(exact->tuning.front_drive_share, .5),
+                  "exact split unchanged");
+            sample.chassis.transmission_primacy_raw = 100;
+            const auto invalid =
+                tune_from_car_data({&sample.drivetrain, &sample.chassis});
+            check(invalid && near(invalid->tuning.front_drive_share, .5),
+                  "unsupported AWD percentage");
+        } else
+            check(mapped && exact &&
+                      mapped->tuning.front_drive_share ==
+                          exact->tuning.front_drive_share,
+                  "other layouts ignore primacy");
+    }
     const auto unknown = car_of({{"Drive", "1234"}});
     const auto u = tune_from_car_data(
         {&unknown.drivetrain, &unknown.chassis, nullptr, nullptr});

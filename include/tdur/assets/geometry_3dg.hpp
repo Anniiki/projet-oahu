@@ -55,6 +55,8 @@ struct Geometry3DGPrimitive {
     // parity is preserved, and 0xffff restarts a source strip.
     std::vector<std::uint32_t> triangle_indices;
     Geometry3DGBounds bounds;
+    // Untextured library declarations only. Packed source words.
+    std::vector<std::uint32_t> diffuse;
 };
 
 struct Geometry3DGGroup {

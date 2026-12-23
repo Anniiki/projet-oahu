@@ -29,4 +29,12 @@ if(TARGET tdur_world_zone AND TARGET tdur_world_spots AND
         tdur_d3d12_hud_overlay tdur_vmf_static_scene tdur_hud_gauges)
     target_compile_options(tdur_drive_world PRIVATE
         /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+    add_executable(scenery_warp_test scenery_warp_test.cpp)
+    target_compile_definitions(scenery_warp_test PRIVATE UNICODE _UNICODE)
+    target_link_libraries(scenery_warp_test PRIVATE tdur_d3d12_mesh_viewer
+        tdur_world_zone tdur_terrain_field tdur_contacts tdur_fixed_step_pump
+        tdur_d3d12_hud_overlay tdur_vmf_static_scene tdur_hud_gauges user32)
+    target_compile_options(scenery_warp_test PRIVATE
+        /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+    add_test(NAME d3d12_scenery_warp COMMAND scenery_warp_test)
 endif()

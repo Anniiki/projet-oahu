@@ -76,7 +76,9 @@ function(tdur_proxy target variant)
     add_library(${target} SHARED src/dinput8_proxy.cpp src/observation_hooks.cpp
         src/display_startup_gate.cpp
         src/cursor_diagnostics.cpp src/crash_handler.cpp src/dinput8_proxy.def
-        src/shell_delete.cpp src/shell_delete_core.cpp)
+        src/shell_delete.cpp src/shell_delete_core.cpp
+        src/loading_probe_core.cpp src/loading_probe_hook.cpp
+        src/stream_fix_core.cpp src/stream_fix_hook.cpp)
     target_include_directories(${target} PRIVATE include)
     target_compile_features(${target} PRIVATE cxx_std_23)
     target_compile_options(${target} PRIVATE /W4 /WX /EHsc /std:c++latest)
@@ -344,3 +346,35 @@ add_test(NAME d3d12_core_warp_win32
     COMMAND tdur_d3d12_core_gpu_test --warp --debug)
 set_tests_properties(d3d12_core_warp_win32 PROPERTIES TIMEOUT 180
     RUN_SERIAL TRUE)
+
+add_executable(tdur_retail_settings_test
+    tests/retail_settings_test.cpp src/retail_settings_core.cpp)
+target_include_directories(tdur_retail_settings_test PRIVATE include)
+target_compile_options(tdur_retail_settings_test PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+target_compile_definitions(tdur_retail_settings_test PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX)
+add_test(NAME observation_retail_settings COMMAND tdur_retail_settings_test)
+set_tests_properties(observation_retail_settings PROPERTIES TIMEOUT 15)
+
+add_executable(tdur_loading_probe_test tests/loading_probe_test.cpp
+    src/loading_probe_core.cpp)
+target_include_directories(tdur_loading_probe_test PRIVATE include)
+target_compile_options(tdur_loading_probe_test PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+add_test(NAME observation_loading_probe COMMAND tdur_loading_probe_test)
+set_tests_properties(observation_loading_probe PROPERTIES TIMEOUT 15)
+
+add_executable(tdur_stream_fix_test tests/stream_fix_test.cpp
+    src/stream_fix_core.cpp src/loading_probe_core.cpp)
+target_include_directories(tdur_stream_fix_test PRIVATE include)
+target_compile_options(tdur_stream_fix_test PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+add_test(NAME observation_stream_fix COMMAND tdur_stream_fix_test)
+set_tests_properties(observation_stream_fix PROPERTIES TIMEOUT 15)
+
+add_executable(tdur_queue_drain_test tests/queue_drain_test.cpp)
+target_compile_definitions(tdur_queue_drain_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(tdur_queue_drain_test PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+add_test(NAME queue_drain_injected COMMAND tdur_queue_drain_test)

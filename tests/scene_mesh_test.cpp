@@ -280,8 +280,19 @@ void official(const std::filesystem::path& path) {
     check(bool(bank), "official bank opens read-only");
     if (!bank)
         return;
-    const auto raw_scene = bank->stored_bytes(0);
-    const auto raw_geometry = bank->stored_bytes(1);
+    size_t scene_index = 0, geometry_index = 1;
+    bool library = false;
+    for (size_t i = 0; i < bank->entries().size(); i++) {
+        const auto& name = bank->entries()[i].name;
+        if (name == "Library.3DD") {
+            scene_index = i;
+            library = true;
+        }
+        if (name == "Library.3DG")
+            geometry_index = i;
+    }
+    const auto raw_scene = bank->stored_bytes(scene_index);
+    const auto raw_geometry = bank->stored_bytes(geometry_index);
     check(raw_scene && raw_geometry, "explicit member pair available");
     if (!raw_scene || !raw_geometry)
         return;
@@ -306,7 +317,8 @@ void official(const std::filesystem::path& path) {
     check(mesh->instances().size() == selected.size() &&
               mesh->bounds().has_value(),
           "all enumerated instances have owned finite bounds");
-    check(mesh->groups().size() < mesh->instances().size(),
+    if (!library)
+        check(mesh->groups().size() < mesh->instances().size(),
           "official shared geometry remains shared");
     for (auto& selection : selected) {
         selection.object_entry_index =

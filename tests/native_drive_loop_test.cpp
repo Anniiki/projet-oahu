@@ -5,6 +5,7 @@
 // 90 physics steps per second.
 #include "tdur/game/chase_camera.hpp"
 #include "tdur/game/fixed_step_pump.hpp"
+#include "tdur/game/vehicle_views.hpp"
 #include "tdur/physics/drive_vehicle.hpp"
 #include "tdur/world/terrain_field.hpp"
 
@@ -75,8 +76,17 @@ physics::VehicleGeometry Geometry() {
     return g;
 }
 
+struct Sample {
+    physics::Vector3 position;
+    game::CameraVector eye, target;
+    std::array<double, 4> spin;
+    bool operator==(const Sample&) const = default;
+};
+
 struct Loop final : game::FixedStepSink {
     physics::DriveVehicle vehicle;
+    game::MountedViews mounted;
+    std::vector<Sample> trace;
     game::ChaseCamera camera;
     const Ground& ground;
     physics::VehicleInputs commands;
@@ -123,6 +133,17 @@ struct Loop final : game::FixedStepSink {
         if (vehicle.telemetry().wheels_in_contact == 4)
             ++four_contacts;
         const auto p = vehicle.pose().position;
+        if (mounted.selected()) {
+            mounted.input = {commands.steering,
+                             tick.index >= 900 && tick.index < 1080};
+            const auto cam =
+                mounted.transform(physics::pose_matrix(vehicle.pose()));
+            trace.push_back(
+                {p,
+                 cam.eye,
+                 cam.target,
+                 {w[0].spin_rad, w[1].spin_rad, w[2].spin_rad, w[3].spin_rad}});
+        }
         (void)camera.step({p, vehicle.forward(), vehicle.up()}, {},
                           tick.delta_seconds(), &ground);
     }
@@ -135,15 +156,31 @@ struct Result {
     double sink;
     double speed;
     std::int32_t gear;
+    std::vector<Sample> trace;
 };
 
-Result Drive(const Ground& ground, const std::vector<std::int64_t>& frames) {
-    auto vehicle = physics::DriveVehicle::create(Geometry());
+Result Drive(const Ground& ground, const std::vector<std::int64_t>& frames,
+             bool staggered = false) {
+    auto geometry = Geometry();
+    physics::VehicleTuning tuning;
+    if (staggered) {
+        geometry.axle_radii = {.32, .34};
+        tuning.front_drive_share = .4;
+    }
+    auto vehicle = physics::DriveVehicle::create(geometry, tuning);
     auto camera = game::ChaseCamera::create();
     auto pump = game::FixedStepPump::create();
     if (!vehicle || !camera || !pump)
         throw std::runtime_error("loop parts refused");
     Loop loop(std::move(*vehicle), std::move(*camera), ground);
+    if (staggered) {
+        loop.mounted.slots[0] =
+            game::VehicleView{{{.3, .9, 0}, {.3, .8, 1}}, 1.1, 901, 23};
+        loop.mounted.slots[2] =
+            game::VehicleView{{{0, .9, 0}, {0, .8, -1}}, 1.1, 901, 43};
+        if (!loop.mounted.cycle(game::ChaseView::bumper))
+            throw std::runtime_error("mounted view missing");
+    }
     if (!loop.vehicle.place(0, -300, 0.4, ground))
         throw std::runtime_error("placement refused");
     loop.camera.reset({loop.vehicle.pose().position, loop.vehicle.forward(),
@@ -160,7 +197,8 @@ Result Drive(const Ground& ground, const std::vector<std::int64_t>& frames) {
             loop.four_contacts,
             loop.worst_sink,
             loop.vehicle.telemetry().forward_speed,
-            loop.vehicle.telemetry().gear};
+            loop.vehicle.telemetry().gear,
+            std::move(loop.trace)};
 }
 
 std::vector<std::int64_t> Regular(double fps, double seconds) {
@@ -209,13 +247,30 @@ int main() {
         const double moved = std::hypot(reference.pose.position[0],
                                         reference.pose.position[2] + 300);
         check(moved > 150, "the car covered more than 150 m");
-        for (const double fps : {24.0, 144.0, 500.0, 1000.0}) {
+        for (const double fps : {24.0, 30.0, 144.0, 500.0, 1000.0}) {
             const auto other = Drive(ground, Regular(fps, 30));
             check(other.pose.position == reference.pose.position &&
                       other.pose.rotation == reference.pose.rotation &&
                       other.camera.eye == reference.camera.eye &&
                       other.physics == reference.physics,
                   "bit-identical vehicle and camera at another frame rate");
+        }
+        const auto mixed = Drive(ground, Regular(30, 30), true);
+        check(mixed.physics == 2700 &&
+                  mixed.pose.position != reference.pose.position &&
+                  mixed.outside == 0,
+              "mixed tyres and torque split exercised");
+        for (const double fps : {144.0, 1000.0}) {
+            const auto run = Drive(ground, Regular(fps, 30), true);
+            check(run.pose.position == mixed.pose.position &&
+                      run.pose.rotation == mixed.pose.rotation &&
+                      run.camera.eye == mixed.camera.eye &&
+                      run.camera.target == mixed.camera.target &&
+                      run.trace.size() == 2700 && run.trace == mixed.trace &&
+                      run.physics == mixed.physics &&
+                      run.speed == mixed.speed && run.gear == mixed.gear &&
+                      run.sink == mixed.sink,
+                  "mixed axle replay across frame rates");
         }
         const auto irregular = Drive(ground, Irregular(30));
         check(irregular.pose.position == reference.pose.position &&

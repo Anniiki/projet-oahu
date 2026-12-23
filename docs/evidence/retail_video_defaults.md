@@ -57,8 +57,8 @@ complete static ranges: `8980c0/465`, `898db0/306`, `74dca0/508`,
 and the parameter constructor `509cf0/266` differ from the official disk:
 their analysis does not constitute an unmeasured official memory equality.
 
-The closed official trial `20261030T090308-28852`, PID 30820, compares in
-memory `996850/512` then `996a50/303`, that is the complete body of 815 bytes.
+The original release was checked in memory against both disk images over the
+ranges `996850/512` then `996a50/303`, that is, the complete body of 815 bytes.
 Both ranges are identical to both disks. Respective SHAs:
 `30669f7bbbf3f0bf284fa5fd37d9f98269bcac1f85003dfddbd70dc28c625453`
 and `70010eb1fdc6aa7b6c53b6471158194680bccfbf28d77c004221d4b1f8fd12be`.
@@ -196,36 +196,8 @@ distance factors 0.25, 0.5 and 1, and another factor 0.6, 0.8 and 1. It
 publishes the choice in `1161e84`. Trial 12 already has quality 2 in the
 preference and the renderer; no lowering of this setting is observed.
 
-## Integration policy and next validation
+## Standalone settings checks
 
-For the reconstructed C++, initialize a distinct `VideoDefaults` structure,
-then explicitly apply the loaded preferences and the capability checks. A
-choice saved as zero remains a valid choice. Do not use the reapplication paths
-as permanent initializers.
-
-The launch policy proposed during this investigation is different: the user
-explicitly chooses maxima at startup. It can copy the validated AA/HDR request
-of the configuration and quality 2 into the **nine bytes** of the graphics
-preferences, after a successful bootstrap `CreateDevice` and before the
-`996b0a` read. This operation must not be presented as a guaranteed
-preservation of already loaded preferences: it is an explicit initial choice,
-whose values may then be kept by the game.
-
-Bound it to the isolated session, to the audited image and to the three known
-data ranges; keep the validation of writable data pages, the real image base
-and the limits. Touch neither the derived renderer fields, nor the neighboring
-bytes, nor the clear/constructor code, nor the protection. Any GPU query takes
-place outside `DllMain`.
-
-Closing the policy after the first real DXGI presentation is a launch bound,
-but does not prove that the maximum survived all earlier resets. A clear or a
-reapplication before this presentation can still replace the preferences. The
-log must distinguish initialization attempt, fallback, policy request and
-effective state, without reimposing the maximum in the `Reset` callbacks.
-
-The next useful validation will record only the authorized graphics scalars
-before/after this point, then the descriptions of the created targets: format,
-dimensions, MSAA type/quality and creation success. Do not infer global AA/HDR
-from the backbuffer. After the policy closes, check that a setting change and
-a capability fallback remain possible. No new code, CMake, index, game launch
-or save change is delivered here.
+The synthetic memory fixture in `observation_retail_settings` covers language
+codes, graphics values and restoration after a failed write. These checks
+do not establish what a loaded profile or the renderer will use.

@@ -89,6 +89,30 @@ void Run(DriveVehicle& vehicle, const GroundPort& ground,
 
 double Speed(const DriveVehicle& v) { return v.telemetry().forward_speed; }
 
+void impact_response() {
+    auto v = Make();
+    const Plane ground;
+    check(bool(v.place(0, 0, 0, ground)), "place before impact");
+    VehicleInputs input;
+    input.throttle = 1;
+    Run(v, ground, input, 2);
+    const auto before = v.pose().position;
+    const auto speed = v.velocity();
+    check(speed[2] > 2, "approach another car");
+    v.separate({0, 0, -1}, 0.12, {0, 0, 2});
+    check(std::abs(v.velocity()[2] - 2) < 1e-8 && v.velocity()[1] == speed[1] &&
+              std::abs(v.pose().position[2] - before[2] + 0.12) < 1e-8,
+          "follow moving contact without vertical impulse");
+    v.separate({0, 0, 1}, 0.01, {});
+    check(std::abs(v.velocity()[2] - 2) < 1e-8,
+          "separating contact never brakes");
+    v.separate({0, 0, -1}, 0.04, {});
+    check(std::abs(v.velocity()[2]) < 1e-8, "static wall stops normal motion");
+    const auto position = v.pose().position;
+    v.separate({0, 0, 0}, 1, {});
+    check(v.pose().position == position, "degenerate normal ignored");
+}
+
 void creation() {
     auto g = Geometry();
     g.wheel_radius = 0;
@@ -452,6 +476,24 @@ void pose_helpers() {
 int main() {
     try {
         creation();
+        {
+            auto g = Geometry();
+            g.axle_radii = {.31, 0};
+            check(!DriveVehicle::create(g), "half a radius pair");
+            g.axle_radii = {.31, .35};
+            for (size_t i = 0; i < 4; ++i)
+                g.wheel_centres[i][1] = g.radius(i);
+            auto v = DriveVehicle::create(g).value();
+            Plane flat;
+            check(bool(v.place(0, 0, 0, flat)), "place mixed radii");
+            VehicleInputs pedal;
+            pedal.throttle = .6;
+            Run(v, flat, pedal, .2);
+            const auto& w = v.telemetry().wheels;
+            check(w[0].spin_rad > w[2].spin_rad && w[2].spin_rad > 0,
+                  "smaller front tyres turn faster");
+        }
+        impact_response();
         rest_on_flat();
         traction_and_gears();
         engine_torque();

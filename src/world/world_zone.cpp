@@ -88,17 +88,44 @@ struct StageChoice {
 // Inspection policy: first active stage binding a cached texture.
 std::optional<StageChoice>
 first_cached_stage(const assets::MaterialTextureBindings& bindings,
-                   std::size_t material) {
+                   std::size_t material, ZoneDraw::Miss& miss) {
     const auto plan = bindings.plan(material);
-    if (!plan || plan->suppressed)
+    miss = ZoneDraw::Miss::stages;
+    if (!plan)
         return std::nullopt;
+    if (plan->suppressed) {
+        miss = ZoneDraw::Miss::suppressed;
+        return std::nullopt;
+    }
+    miss = ZoneDraw::Miss::empty;
     for (std::size_t i = 0; i < plan->stage_count; ++i) {
         const auto& stage = plan->stages[i];
+        if (stage.action == assets::MaterialTextureAction::require_fallback)
+            miss = ZoneDraw::Miss::key;
         if (stage.action == assets::MaterialTextureAction::bind_cached &&
             stage.texture_token)
             return StageChoice{*stage.texture_token, stage.sampler};
     }
     return std::nullopt;
+}
+
+MaterialIdentity identify(const assets::Material2DM& table, size_t index) {
+    const auto& entry = table.materials()[index];
+    MaterialIdentity result;
+    result.key = entry.key;
+    std::copy_n(entry.opaque_payload.begin() + 16, 12,
+                result.render_state.begin());
+    if (!entry.parameters_index)
+        return result;
+    const auto& par = table.parameters()[*entry.parameters_index];
+    auto& p = par.opaque_payload;
+    result.layer_count = uint32_t(par.layer_list.size());
+    if (p.size() >= 16 && p[0] == std::byte{2} && p[1] == std::byte{} &&
+        p[2] == std::byte{} && p[3] == std::byte{}) {
+        std::copy_n(p.begin() + 8, 8, result.family.emplace().begin());
+        result.layer_count = par.layer_index ? 1u : 0u;
+    }
+    return result;
 }
 
 // Inspection policy for a type-1 PAR (terrain): the first listed LAY and
@@ -313,17 +340,21 @@ std::expected<void, std::string> ZoneAssembly::add_terrain(
         std::move(label), 1, 0, 0, 0, std::uint32_t(grid->indices.size() / 3)};
     if (materials) {
         const auto slot = tile.primitive_binding_word() >> 16;
+        draw.miss = ZoneDraw::Miss::stages;
         std::optional<std::size_t> material;
         if (slot != 0xffff && slot < tile.material_keys().size())
             material = materials->find(tile.material_keys()[slot].key);
         std::optional<StageChoice> stage;
+        if (material)
+            draw.material = identify(*materials, *material);
         if (material && bindings)
-            stage = first_cached_stage(*bindings, *material);
+            stage = first_cached_stage(*bindings, *material, draw.miss);
         if (material && !stage) {
             // Type-1 PAR: first listed LAY, last candidate with its key
             // (later registrations win, like rebind). Clamped sampler: an
             // inspection choice for a map spanning the tile once.
             if (const auto key = first_layer_key(*materials, *material)) {
+                draw.miss = ZoneDraw::Miss::key;
                 for (std::size_t i = candidates_.size(); i-- > 0;) {
                     if (candidates_[i].key != *key)
                         continue;
@@ -336,9 +367,12 @@ std::expected<void, std::string> ZoneAssembly::add_terrain(
             }
         }
         if (!material) {
+            draw.miss = ZoneDraw::Miss::binding;
             ++part.unresolved_materials;
         } else if (stage) {
             draw.texture = use_texture(stage->token);
+            draw.miss =
+                draw.texture ? ZoneDraw::Miss::none : ZoneDraw::Miss::budget;
             draw.sampler = stage->sampler;
             if (draw.texture)
                 ++part.textured_draws;
@@ -388,22 +422,44 @@ std::expected<void, std::string> ZoneAssembly::add_scene(
             draw.part = part_index;
             ++part.draws;
             part.triangles += primitive.index_count / 3;
-            if (materials && bindings) {
+            if (materials) {
                 const auto material = materials->bind_primitive(
                     scene, instance.source_material_bank_index,
                     primitive.opaque_binding_word);
+                if (material)
+                    draw.material =
+                        identify(*materials, material->material_index);
+                draw.miss = ZoneDraw::Miss::stages;
                 if (!material) {
+                    using Miss = ZoneDraw::Miss;
+                    draw.miss =
+                        !instance.source_material_bank_index ? Miss::bank
+                        : (primitive.opaque_binding_word >> 16) == 0xffff
+                            ? Miss::sentinel
+                        : material.error().code ==
+                                assets::Material2DMErrorCode::
+                                    invalid_material_slot
+                            ? Miss::slot
+                            : Miss::binding;
                     ++part.unresolved_materials;
-                } else if (const auto stage = first_cached_stage(
-                               *bindings, material->material_index);
+                } else if (const auto stage =
+                               bindings
+                                   ? first_cached_stage(
+                                         *bindings, material->material_index,
+                                         draw.miss)
+                                   : std::nullopt;
                            stage && primitive.has_texcoords) {
                     draw.texture = use_texture(stage->token);
+                    draw.miss = draw.texture ? ZoneDraw::Miss::none
+                                             : ZoneDraw::Miss::budget;
                     draw.sampler = stage->sampler;
                     if (draw.texture)
                         ++part.textured_draws;
                     else
                         ++part.unresolved_stages;
                 } else {
+                    if (!primitive.has_texcoords)
+                        draw.miss = ZoneDraw::Miss::uv;
                     ++part.unresolved_stages;
                 }
             }

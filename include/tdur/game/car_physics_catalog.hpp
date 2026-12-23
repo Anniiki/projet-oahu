@@ -40,6 +40,7 @@ struct CarPhysicsEntry {
     assets::StoredCarDrivetrain drivetrain;
     assets::StoredCarChassis chassis;
     std::optional<assets::StoredRim> rims; // Default_Rims
+    std::optional<uint32_t> camera; // Camera, independent of ID_Car and Same_IK
 };
 
 class CarPhysicsCatalog {

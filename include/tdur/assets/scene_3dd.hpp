@@ -23,6 +23,8 @@ struct Scene3DDLimits {
     std::size_t max_object_references = 1'000'000;
     std::size_t max_depth = 512;
     std::size_t max_output_bytes = 256U * 1024U * 1024U;
+    // Spot exteriors can mix a HIEA tree and independent INS roots.
+    bool allow_spot_roots{};
 };
 
 enum class Scene3DDErrorCode {

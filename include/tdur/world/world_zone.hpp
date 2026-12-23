@@ -81,6 +81,15 @@ struct ZoneVertex {
     std::array<float, 2> texcoord;
 };
 
+// Exact file bytes, in disk order. Neither key is a program digest.
+struct MaterialIdentity {
+    assets::Material2DMKey key{};
+    std::optional<assets::Material2DMKey> family;
+    std::array<std::byte, 12> render_state{};
+    std::uint32_t layer_count{};
+    bool operator==(const MaterialIdentity&) const = default;
+};
+
 // One triangle-list range with a row-vector local-to-world matrix.
 struct ZoneDraw {
     std::uint32_t first_index{};
@@ -90,6 +99,22 @@ struct ZoneDraw {
     std::optional<std::uint32_t> texture;
     assets::MaterialTextureSampler sampler;
     std::uint32_t part{};
+    std::optional<MaterialIdentity> material;
+    enum class Miss {
+        none,
+        library,
+        binding,
+        uv,
+        stages,
+        suppressed,
+        key,
+        empty,
+        budget,
+        bank,
+        sentinel,
+        slot
+    };
+    Miss miss{Miss::library};
 };
 
 // Texture candidate of a material collection: one 2DB member of a bank.

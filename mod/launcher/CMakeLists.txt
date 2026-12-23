@@ -35,3 +35,4 @@ set_tests_properties(observation_reject_late_load PROPERTIES TIMEOUT 15 RUN_SERI
 
 # Crash and hang dumps.
 include(../launcher_tests/crash_tests.cmake)
+include(../launcher_tests/missing_saves_tests.cmake)

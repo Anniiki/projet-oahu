@@ -117,6 +117,9 @@ class NativeDevice {
     NativeDevice& operator=(const NativeDevice&) = delete;
 
     void initialize(bool softwareAdapter = false, bool debugLayer = false);
+    // Independent queue/allocators for a single background upload owner.
+    // Shares only the free-threaded D3D12 device, never the swapchain.
+    void initializeUploadQueue(ID3D12Device& device);
     void createSwapchain(HWND window, uint32_t width, uint32_t height);
     void resizeSwapchain(uint32_t width, uint32_t height);
     ID3D12GraphicsCommandList* beginFrame();
@@ -148,6 +151,7 @@ class NativeDevice {
     uint64_t nextFenceValue();
     void waitWithMetrics(uint64_t value, bool frameSlot);
     void acquireBackbuffers();
+    void initializeQueue();
 
     ComPtr<IDXGIFactory6> factory_;
     ComPtr<IDXGIAdapter1> adapter_;

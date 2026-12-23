@@ -205,10 +205,15 @@ class NativeHud {
             CollectFilmImages(*map_, MapRequest(1280, 720));
     }
 
-    void set_roads(std::vector<std::array<float, 6>> triangles) {
-        roads_ = std::make_unique<HudRoadMap>(std::move(triangles));
+    void set_roads(std::vector<std::shared_ptr<HudRoadMap>> roads) {
+        roads_ = std::move(roads);
     }
-    std::size_t road_triangles() const { return roads_ ? roads_->size() : 0; }
+    std::size_t road_triangles() const {
+        std::size_t n = 0;
+        for (const auto& map : roads_)
+            n += map->size();
+        return n;
+    }
 
     const ui::HudIni& ini() const { return ini_; }
     const std::string& car_bank() const { return car_bank_name_; }
@@ -400,13 +405,14 @@ class NativeHud {
                 MapBackground);
         float fx = input.forward_x, fz = input.forward_z;
         const float length = std::sqrt(fx * fx + fz * fz);
-        if (length > 1e-6f && roads_ && scale > 0) {
+        if (length > 1e-6f && !roads_.empty() && scale > 0) {
             fx /= length;
             fz /= length;
             // Facing +Z, +X is on the left (D_RIM_*L nodes).
             const float rx = -fz, rz = fx;
             const float reach = std::max(r[2] - r[0], r[3] - r[1]) / scale;
-            roads_->visit_near(
+            for (const auto& road : roads_)
+                road->visit_near(
                 input.x, input.z, reach, [&](const std::array<float, 6>& t) {
                     std::array<std::array<float, 2>, 3> tri{};
                     for (std::size_t k = 0; k < 3; ++k) {
@@ -506,7 +512,7 @@ class NativeHud {
     bool hires_{};
     std::unique_ptr<HudFilm> gauges_;
     std::unique_ptr<HudFilm> map_;
-    std::unique_ptr<HudRoadMap> roads_;
+    std::vector<std::shared_ptr<HudRoadMap>> roads_;
     std::shared_ptr<const assets::BankArchive> car_bank_;
     std::string car_bank_name_;
     ui::HudIni ini_;

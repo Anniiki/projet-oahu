@@ -482,7 +482,9 @@ std::expected<Scene3DD, Scene3DDError> Scene3DD::parse(Bytes bytes,
         const auto hierarchyHashes =
             hash(reader, hierarchyChildren, "HIE.", limits.max_nodes);
         const auto hierarchyRecords = index(hierarchyChildren);
-        if (hierarchyHashes.size() != instances.size()) {
+        if (hierarchyHashes.size() != instances.size() &&
+            (!limits.allow_spot_roots || hierarchyHashes.empty() ||
+             hierarchyHashes.size() > instances.size())) {
             fail(Scene3DDErrorCode::unsupported_layout, roots[3].offset,
                  "Hierarchy/instance counts differ");
         }
@@ -491,7 +493,7 @@ std::expected<Scene3DD, Scene3DDError> Scene3DD::parse(Bytes bytes,
             nodeOffsets.emplace(hierarchyHashes[i].target, i);
         }
         std::set<std::uint32_t> usedInstances;
-        reader.claim(hierarchyHashes.size(), sizeof(Scene3DDNode),
+        reader.claim(instanceHashes.size(), sizeof(Scene3DDNode),
                      roots[3].offset);
         for (const auto& item : hierarchyHashes) {
             reference(item.entry + 8);
@@ -516,6 +518,18 @@ std::expected<Scene3DD, Scene3DDError> Scene3DD::parse(Bytes bytes,
             }
             read_instance(node, instance);
             result.nodes_.push_back(std::move(node));
+        }
+        if (limits.allow_spot_roots &&
+            usedInstances.size() < instances.size()) {
+            for (const auto& item : instanceHashes) {
+                if (usedInstances.contains(item.target))
+                    continue;
+                Scene3DDNode node{};
+                node.key = item.key;
+                node.instance_key = item.key;
+                read_instance(node, item.target);
+                result.nodes_.push_back(std::move(node));
+            }
         }
         compose(result.nodes_, limits);
         return result;
@@ -569,8 +583,18 @@ Scene3DD::resolve_geometry(Bytes bytes) const {
                 reader.children(*groupRecords.at(item.target));
             std::vector<std::uint32_t> bindings;
             for (const auto& primitive : primitives) {
+                bool rest = false;
+                if (primitive.is("PRIM") && primitive.size == 0x120 &&
+                    primitive.layout == 0xd0) {
+                    const auto nested = reader.children(
+                        primitive.offset + primitive.layout, primitive.end());
+                    rest =
+                        nested.size() == 1 && nested[0].is("BONE") &&
+                        nested[0].size == 0x50 && nested[0].layout == 0x50 &&
+                        reader.u32(primitive.offset + 32) == nested[0].offset;
+                }
                 if (!primitive.is("PRIM") || primitive.size < 0x30 ||
-                    primitive.layout != primitive.size) {
+                    (!rest && primitive.layout != primitive.size)) {
                     fail(Scene3DDErrorCode::unsupported_layout,
                          primitive.offset, "Unsupported paired PRIM layout");
                 }

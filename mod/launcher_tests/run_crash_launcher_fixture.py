@@ -269,7 +269,7 @@ def hang_ui_stop(args):
 
 
 def hang_ui_ask(args, answer):
-    """Review F1: the question of a play session through the real launcher.
+    """The question of a play session through the real launcher.
 
     The launcher given here is a test variant (crash_tests.cmake) whose question
     returns a fixed answer instead of opening a box. A play session has no
@@ -383,7 +383,7 @@ def foreign(args):
 
 
 def helper_gone(args):
-    """Review D1: a failing diagnostic never stops the game."""
+    """A failing diagnostic never stops the game."""
     run = Session(args, "gone")
     folder = run.root / "bin"
     folder.mkdir()
@@ -412,7 +412,7 @@ def helper_gone(args):
 
 
 def options(args):
-    """Reviews D6 and D7: refusals before any process is created."""
+    """Refusals before any process is created."""
     cases = [
         (["--hang-action", "stop", "--session-mode", "play"], "player"),
         (["--hang-action", "ask"], "notify dialog"),
@@ -430,7 +430,7 @@ def options(args):
         check(result.returncode == 2 and needle in result.stderr,
               "%s accepted or wrong error: %s" % (extra, result.stderr))
         check(not (run.session / "pid.json").exists(), "process created")
-    # D7: a report outside the private session folder is refused.
+    # A report outside the private session folder is refused.
     run = Session(args, "options")
     elsewhere = run.root / "elsewhere"
     elsewhere.mkdir()

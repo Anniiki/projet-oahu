@@ -204,6 +204,28 @@ int main(int argc, char** argv) {
             throw std::runtime_error(
                 "Batch presentation or swapchain resize did not complete");
         }
+        auto skyVerts = vertices;
+        skyVerts[0].position = {-1, -1, 0};
+        skyVerts[1].position = {-1, 3, 0};
+        skyVerts[2].position = {3, -1, 0};
+        viewer.upload(skyVerts, nearFirst);
+        std::array<MeshDraw, 2> day{MeshDraw{0, 3}, MeshDraw{3, 3}};
+        day[0].surface = MeshSurface::sky;
+        day[0].transform[14] = 1;
+        day[1].surface = MeshSurface::daylight;
+        day[1].sun = {0, 1, 0};
+        const auto landscape = viewer.render_readback(128, 128, day, true);
+        std::swap(day[0], day[1]);
+        const auto swapped = viewer.render_readback(128, 128, day, true);
+        if (landscape.pixels != swapped.pixels ||
+            Coverage(landscape) != 128 * 128 ||
+            landscape.pixels[2] <= landscape.pixels[0] ||
+            landscape.pixels[4 * (64 * 128 + 64)] != std::byte{0} ||
+            landscape.pixels[4 * (64 * 128 + 64) + 2] == std::byte{0} ||
+            landscape.pixels[4 * (64 * 128 + 64) + 2] == std::byte{255})
+            throw std::runtime_error("day sky, sunlight or depth failed");
+        day[0].sun = {};
+        Refuses([&] { (void)viewer.render_readback(128, 128, day, true); });
         if (native.validationErrorCount() != 0) {
             throw std::runtime_error("D3D12 debug validation error");
         }
@@ -213,7 +235,7 @@ int main(int argc, char** argv) {
                   << native.adapterName()
                   << "\",\"software\":" << (warp ? "true" : "false")
                   << ",\"debug_layer\":" << (debug ? "true" : "false")
-                  << ",\"render_readbacks\":11,\"coverage_pixels\":" << coverage
+                  << ",\"render_readbacks\":13,\"coverage_pixels\":" << coverage
                   << ",\"depth_draw_order_invariant\":true,\"transform_"
                      "verified\":true,"
                      "\"batch_transforms_verified\":true,"

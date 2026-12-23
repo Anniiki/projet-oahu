@@ -35,6 +35,7 @@ struct SceneMeshVertex {
     std::array<float, 3> position;
     // Zero placeholder when the owning primitive has_texcoords is false.
     std::array<float, 2> texcoord;
+    std::uint32_t diffuse{};
 };
 
 struct SceneMeshPrimitive {
@@ -45,6 +46,7 @@ struct SceneMeshPrimitive {
     std::uint32_t first_index{};
     std::uint32_t index_count{};
     bool has_texcoords{};
+    bool has_diffuse{};
 };
 
 struct SceneMeshGroup {

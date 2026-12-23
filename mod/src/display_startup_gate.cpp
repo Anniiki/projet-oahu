@@ -1,6 +1,8 @@
 #include "tdur/mod/display_startup_gate.hpp"
 
 #include "tdur/mod/display_hooks.hpp"
+
+#include "tdur/mod/loading_probe.hpp"
 #include "tdur/mod/observation_hooks.hpp"
 #include "tdur/mod/retail_background.hpp"
 #include "tdur/mod/retail_finish_band.hpp"
@@ -42,6 +44,13 @@ void FirstFrame() noexcept {
         TdurSealInitialVideoDefaults();
 }
 
+void PresentedFrame() noexcept {
+    if (physicsContext)
+        TdurFlushPhysicsContext();
+    // The probe samples here when its own point stops.
+    TdurLoadingProbePresented();
+}
+
 void Log(const char* event, HRESULT result, void*) noexcept {
     TdurObservationRecord(event, static_cast<DWORD>(result));
 }
@@ -52,10 +61,10 @@ BOOL CALLBACK InitializeDisplay(PINIT_ONCE, PVOID, PVOID*) noexcept {
     options.install_factory_detour = false;
     options.log = Log;
     options.observe_frametimes = TdurObservationFrametimesEnabled();
-    if (physicsContext) {
+    if (physicsContext)
         TdurObservePhysicsTimerBinding();
-        options.on_presented_frame = TdurFlushPhysicsContext;
-    }
+    if (physicsContext || TdurLoadingProbeArmed())
+        options.on_presented_frame = PresentedFrame;
     std::array<wchar_t, 4> resourceMetadata{};
     const auto resourceMetadataLength = GetEnvironmentVariableW(
         L"TDUR_GRAPHICS_METADATA", resourceMetadata.data(),
@@ -110,7 +119,7 @@ BOOL CALLBACK InitializeDisplay(PINIT_ONCE, PVOID, PVOID*) noexcept {
         initializationResult = E_INVALIDARG;
         return TRUE;
     }
-    // C2: borderless constraint, enabled by default, "0" disables it. An
+    // Borderless constraint, enabled by default, "0" disables it. An
     // invalid value is an explicit, logged refusal of the whole bridge.
     std::array<wchar_t, 4> constraint{};
     SetLastError(ERROR_SUCCESS);

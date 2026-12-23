@@ -134,6 +134,39 @@ bool near(float left, float right) { return std::abs(left - right) < 0.0001f; }
 
 void valid_scene() {
     auto bytes = scene();
+    // Remove the LEAF HIE entry and record, retaining the drawable INS.
+    auto mixed = bytes;
+    std::fill(mixed.begin() + 832, mixed.end(), std::byte{});
+    word(mixed, 768 + 8, 128);
+    chunk(mixed, 784, "HASH", 48);
+    chunk(mixed, 832, "HIE.", 32);
+    chunk(mixed, 864, "HIE.", 32);
+    word(mixed, 808, 832);
+    word(mixed, 824, 864);
+    word(mixed, 852, 240);
+    word(mixed, 856, 1);
+    word(mixed, 860, 0);
+    word(mixed, 884, 416);
+    word(mixed, 888, 0);
+    word(mixed, 892, 832);
+    mixed.resize(976);
+    word(mixed, 8, 976);
+    chunk(mixed, 896, "REAL", 80);
+    constexpr unsigned fields[]{104, 200, 216, 232, 808, 824,
+                                852, 884, 892, 676, 688};
+    for (size_t i = 0; i < 16; ++i)
+        word(mixed, 912 + 4 * i, i < std::size(fields) ? fields[i] : 0);
+    check(!Scene3DD::parse(mixed), "partial tree rejected outside spots");
+    const Scene3DDLimits spots{.allow_spot_roots = true};
+    auto roots = Scene3DD::parse(mixed, spots);
+    check(roots && roots->nodes().size() == 3 &&
+              !roots->nodes()[2].parent_index &&
+              roots->nodes()[2].object_index == std::size_t{0} &&
+              roots->nodes()[1].parent_index == std::size_t{0},
+          "spot keeps the original tree and appends the independent root");
+    word(mixed, 688, 100);
+    check(!Scene3DD::parse(mixed) && !Scene3DD::parse(mixed, spots),
+          "spot checks independent object references");
     auto parsed = Scene3DD::parse(bytes);
     check(bool(parsed), "hand-laid-out scene parses");
     if (!parsed) {

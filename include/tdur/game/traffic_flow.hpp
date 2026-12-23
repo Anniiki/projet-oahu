@@ -19,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tdur::game {
@@ -39,6 +40,7 @@ struct TrafficFlowParams {
     double centre_x{};
     double centre_z{};
     std::uint64_t seed{0x4e34};
+    bool follow_player{};
 };
 
 // A vehicle model the host can draw: its weight in the zone mix, its
@@ -121,6 +123,13 @@ class TrafficFlow {
     std::uint64_t rng_;
     std::vector<TrafficModelChoice> models_;
     std::vector<std::array<double, 2>> factors_;
+    // Horizontal bounds of road lanes in the island graph, by path.
+    struct Bounds {
+        double left, right, near_z, far_z;
+    };
+    std::vector<std::pair<std::uint32_t, Bounds>> bounds_;
+    double indexed_x_{}, indexed_z_{};
+    void index_lanes();
     std::vector<std::uint32_t> road_lanes_;
     std::vector<double> lane_weights_; // cumulative lengths
     std::vector<TrafficCar> cars_;

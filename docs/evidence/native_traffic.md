@@ -67,7 +67,7 @@ With 200 cars there were 705 path changes and 106 relocations in 60 s. The CTest
 
 ## Limits
 
-This traffic differs from the game's. It lacks the original AI, simulation bubble, original spawning and removal, traffic lights, police, pedestrians and collisions. Client images mirror the world (left-handed view without a flip), making right-hand traffic look left-handed. Nothing was observed in the official game. The component was tested outside it.
+This traffic differs from the game's. It lacks the original AI, simulation bubble, original spawning and removal, traffic lights, police, pedestrians and collisions. The driving sample uses a left-handed view without a horizontal flip. The separate scenery check reverses X after projection. For a view towards +Z, the lane on the negative X side then appears on the right. The car transform preserves orientation in both directions. The check does not establish which end of each car model is the front. Nothing was observed in the official game. The component was tested outside it.
 
 ## Tests
 

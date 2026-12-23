@@ -260,8 +260,13 @@ TerrainHeightmap::parse(Bytes scene, Bytes geometry,
         const auto groots = dg.children(16, dg.size());
         constexpr std::string_view geometry_tags[] = {"GEOA", "VBA.", "IBA.",
                                                       "MORA", "REAL"};
-        require_tags(groots, geometry_tags);
-        dg.relocations(groots[4]);
+        // Four isolated Hawai sectors in Area-1-1 omit MORA entirely.
+        constexpr std::string_view short_tags[]{"GEOA", "VBA.", "IBA.", "REAL"};
+        if (groots.size() == std::size(short_tags))
+            require_tags(groots, short_tags);
+        else
+            require_tags(groots, geometry_tags);
+        dg.relocations(groots.back());
         // Observed: the GEOM header is empty (size 16) and its PRIM follows
         // as the next GEOA child, unlike the strip groups of Geometry3DG.
         const auto group = dg.children(groots[0]);
