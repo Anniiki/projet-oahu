@@ -282,7 +282,8 @@ class NativeStream final : public d3d12::MeshOverlay {
         const auto textures = DecodeTextures(used, options_.texture_size,
                                              load.zone.textures().size());
         page->bytes = vertices.size() * sizeof(d3d12::MeshVertex) +
-                      indices.size() * sizeof(uint32_t) + textures.bytes;
+                      indices.size() * sizeof(uint32_t) +
+                      size_t(textures.bytes);
         page->textures = textures.gpu.size();
         page->issues = std::move(load.refusals);
         page->mesh = std::make_unique<d3d12::MeshViewer>(uploader_);

@@ -653,7 +653,7 @@ bool session_running(const fs::path& root) {
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE)
         return false;
-    const std::wstring inside = root.wstring() + L"\\";
+    const std::wstring inside = long_form(root).wstring() + L"\\";
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
     bool found = false;
@@ -674,8 +674,8 @@ bool session_running(const fs::path& root) {
         wchar_t image[1024]{};
         DWORD size = static_cast<DWORD>(std::size(image));
         if (QueryFullProcessImageNameW(process, 0, image, &size))
-            found = starts_with_ignoring_case(std::wstring_view(image, size),
-                                              inside);
+            found = starts_with_ignoring_case(
+                long_form(std::wstring(image, size)).native(), inside);
         CloseHandle(process);
     }
     CloseHandle(snapshot);

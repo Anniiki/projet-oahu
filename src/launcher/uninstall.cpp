@@ -40,9 +40,11 @@ constexpr std::wstring_view kPlayerEntries[] = {
     L"jeu.inventaire.tmp"};
 constexpr std::wstring_view kProfileFolder = L"joueur";
 
+// The shell stores the long names of an existing target in a shortcut, even
+// when it was given short ones: both sides are compared by their long names.
 bool same_path(const fs::path& a, const fs::path& b) {
-    const std::wstring x = a.lexically_normal().native();
-    const std::wstring y = b.lexically_normal().native();
+    const std::wstring x = long_form(a).native();
+    const std::wstring y = long_form(b).native();
     return CompareStringOrdinal(x.data(), static_cast<int>(x.size()), y.data(),
                                 static_cast<int>(y.size()), TRUE) == CSTR_EQUAL;
 }
@@ -447,7 +449,7 @@ bool refresh_uninstall_entry(const RegistrationPlaces& places,
 }
 
 std::optional<fs::path> program_running_under(const fs::path& root) {
-    const std::wstring prefix = root.lexically_normal().wstring() + L"\\";
+    const std::wstring prefix = long_form(root).wstring() + L"\\";
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE)
         return std::nullopt;
@@ -464,12 +466,16 @@ std::optional<fs::path> program_running_under(const fs::path& root) {
             continue;
         std::array<wchar_t, 32768> image{};
         DWORD size = static_cast<DWORD>(image.size());
-        if (QueryFullProcessImageNameW(process, 0, image.data(), &size) &&
-            size > prefix.size() &&
-            CompareStringOrdinal(image.data(), static_cast<int>(prefix.size()),
-                                 prefix.data(), static_cast<int>(prefix.size()),
-                                 TRUE) == CSTR_EQUAL)
-            found = fs::path(std::wstring(image.data(), size));
+        if (QueryFullProcessImageNameW(process, 0, image.data(), &size)) {
+            const fs::path program =
+                long_form(std::wstring(image.data(), size));
+            const std::wstring& name = program.native();
+            if (name.size() > prefix.size() &&
+                CompareStringOrdinal(
+                    name.data(), static_cast<int>(prefix.size()), prefix.data(),
+                    static_cast<int>(prefix.size()), TRUE) == CSTR_EQUAL)
+                found = program;
+        }
         CloseHandle(process);
     }
     CloseHandle(snapshot);
@@ -599,6 +605,66 @@ bool wait_for_parent(std::wstring_view handle_text, unsigned timeout_ms) {
     return waited == WAIT_OBJECT_0;
 }
 
+namespace {
+
+// A scanner may hold a file for a moment: a folder that cannot be set aside
+// is tried again for a few seconds, like the bootstrap below.
+bool retire_patiently(const fs::path& path, std::string& error) {
+    for (int attempt = 0;; ++attempt) {
+        if (retire_folder(path, error))
+            return true;
+        if (attempt == 20 || !path_exists(path))
+            return false;
+        Sleep(250);
+    }
+}
+
+// What was set aside but not wholly deleted: the launcher's own folders of
+// the root, known by their name and mark. False when one stays.
+bool remove_retired(const fs::path& root, std::string& error) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        std::vector<fs::path> retired;
+        std::error_code code;
+        for (fs::directory_iterator it(root, code), end; !code && it != end;
+             it.increment(code)) {
+            const auto name = it->path().filename().wstring();
+            for (const auto& own : {programme_folder(root), root / L"etat"}) {
+                if (name.starts_with(own.filename().wstring() +
+                                     std::wstring(kRetiredMark)) &&
+                    is_plain_directory(it->path()))
+                    retired.push_back(it->path());
+            }
+        }
+        bool held = false;
+        for (const auto& path : retired)
+            held = !remove_tree(path, error) || held;
+        if (!held)
+            return true;
+        Sleep(250);
+    }
+    return false;
+}
+
+// A shortcut held by a scanner can be neither read nor deleted: its release
+// is awaited for a few seconds.
+void await_release(const fs::path& file) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        const HANDLE handle =
+            CreateFileW(file.c_str(), GENERIC_READ | DELETE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        nullptr, OPEN_EXISTING, 0, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+            return;
+        }
+        if (GetLastError() != ERROR_SHARING_VIOLATION)
+            return;
+        Sleep(250);
+    }
+}
+
+} // namespace
+
 UninstallOutcome uninstall_installation(const UninstallRequest& request) {
     UninstallOutcome out;
     const fs::path root = request.root.lexically_normal();
@@ -674,12 +740,14 @@ UninstallOutcome uninstall_installation(const UninstallRequest& request) {
     // 2. What the launcher placed. Its programs go first, set aside before
     // they are deleted: when a scanner holds one of them the rename fails,
     // nothing is removed and the uninstallation can run again.
-    if (!retire_folder(programme_folder(root), error) &&
+    if (!retire_patiently(programme_folder(root), error) &&
         path_exists(programme_folder(root)))
         return stop("busy", "programme-in-use", error);
     std::vector<std::string> registrations;
-    if (!retire_folder(root / L"etat", error))
+    if (!retire_patiently(root / L"etat", error))
         note("state folder: " + error);
+    if (!remove_retired(root, error))
+        note("retired folder kept: " + error);
     // The bootstrap may still be closing after starting this removal.
     const fs::path bootstrap = root / widen(kBootstrapFileName);
     for (int attempt = 0; path_exists(bootstrap) && attempt < 20; ++attempt) {
@@ -690,6 +758,7 @@ UninstallOutcome uninstall_installation(const UninstallRequest& request) {
     for (const auto& folder :
          {request.places.desktop, request.places.programs}) {
         const fs::path link = folder / kShortcutFileName;
+        await_release(link);
         if (!remove_shortcut_to(link, bootstrap, error)) {
             note(error);
             registrations.push_back(narrow(link.wstring()));

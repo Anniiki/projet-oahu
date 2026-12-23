@@ -1134,11 +1134,24 @@ void test_uninstall() {
     temp.resize(GetTempPathW(static_cast<DWORD>(temp.size()), temp.data()));
     const std::wstring id = std::to_wstring(GetCurrentProcessId()) + L"-" +
                             std::to_wstring(GetTickCount64());
-    const fs::path base = fs::path(temp) / (L"tdur-launcher-uninstall-" + id);
+    fs::path base = fs::path(temp) / (L"tdur-launcher-uninstall-" + id);
     const std::wstring test_key = std::wstring(kTestKeyPrefix) + L"core-" + id;
     const std::wstring key = test_key + L"\\Uninstall\\ProjetOahu-Lanceur";
     remove_tree(base, error);
     expect(ensure_plain_directory(base, error), "uninstall: test folder made");
+    // Short names where the volume has them, as in the temporary folder of a
+    // user with a long name: a shortcut then holds the long ones.
+    std::wstring short_base(MAX_PATH + 1, L'\0');
+    const DWORD short_length = GetShortPathNameW(
+        base.c_str(), short_base.data(), static_cast<DWORD>(short_base.size()));
+    if (short_length != 0 && short_length < short_base.size()) {
+        short_base.resize(short_length);
+        const fs::path named = base;
+        base = short_base;
+        expect(long_form(base / L"gone" / L"x.exe") ==
+                   long_form(named) / L"gone" / L"x.exe",
+               "uninstall: a short path has its long names");
+    }
     expect(!test_registration_places(L"Software\\Microsoft\\Windows\\"
                                      L"CurrentVersion\\Uninstall\\x",
                                      base, error),
@@ -1279,7 +1292,43 @@ void test_uninstall() {
     const auto registered = register_installation(*places, root, "0.4.2");
     expect(registered.entry && registered.desktop && registered.programs,
            "uninstall: shortcuts and entry registered");
+    // A scanner holds one file of each folder and a shortcut for a moment:
+    // the removal waits for them instead of leaving them behind.
+    expect(write_new_file(root / L"programme" / L"0.4.2" / L"held.txt", "held",
+                          error),
+           "uninstall: a file to hold written");
+    std::atomic<int> held{0};
+    std::thread scanner([&] {
+        const auto hold = [](const fs::path& path, DWORD share) {
+            return CreateFileW(path.c_str(), GENERIC_READ, share, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+        };
+        const HANDLE programme =
+            hold(root / L"programme" / L"0.4.2" / L"held.txt", FILE_SHARE_READ);
+        const HANDLE state =
+            hold(root / L"etat" / L"courant.json", FILE_SHARE_READ);
+        const HANDLE shortcut =
+            hold(places->desktop / kShortcutFileName, FILE_SHARE_READ);
+        held = programme != INVALID_HANDLE_VALUE &&
+                       state != INVALID_HANDLE_VALUE &&
+                       shortcut != INVALID_HANDLE_VALUE
+                   ? 1
+                   : 2;
+        Sleep(400);
+        CloseHandle(programme);
+        Sleep(400);
+        CloseHandle(state);
+        Sleep(400);
+        CloseHandle(shortcut);
+    });
+    while (held == 0)
+        Sleep(10);
     const auto kept = uninstall_installation(request);
+    scanner.join();
+    expect(held == 1, "uninstall: the three files held");
+    if (!kept.ok)
+        std::printf("kept: %s %s %s\n", kept.stage.c_str(), kept.code.c_str(),
+                    kept.detail.c_str());
     expect(kept.ok && kept.progress_kept && !kept.root_removed &&
                kept.left.empty() && is_plain_directory(root / L"joueur") &&
                !path_exists(root / L"programme") &&

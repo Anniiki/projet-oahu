@@ -314,6 +314,24 @@ bool write_file_atomically(const fs::path& file, std::string_view bytes,
     }
 }
 
+fs::path long_form(const fs::path& path) {
+    const fs::path normal = path.lexically_normal();
+    const DWORD size = GetLongPathNameW(normal.c_str(), nullptr, 0);
+    if (size != 0) {
+        std::wstring text(size, L'\0');
+        const DWORD length =
+            GetLongPathNameW(normal.c_str(), text.data(), size);
+        if (length != 0 && length < size) {
+            text.resize(length);
+            return fs::path(text);
+        }
+    }
+    const fs::path parent = normal.parent_path();
+    if (parent.empty() || parent == normal)
+        return normal;
+    return long_form(parent) / normal.filename();
+}
+
 bool path_exists(const fs::path& path) {
     return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 }

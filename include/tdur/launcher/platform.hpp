@@ -67,6 +67,9 @@ bool write_file_atomically(const std::filesystem::path& file,
                            std::string_view bytes, std::string& error);
 
 bool path_exists(const std::filesystem::path& path);
+// The long names of a path. A part that is gone keeps the name it was given,
+// after the long names of the folders that still exist.
+std::filesystem::path long_form(const std::filesystem::path& path);
 bool is_plain_directory(const std::filesystem::path& path);
 bool is_plain_file(const std::filesystem::path& path);
 // Creates the folder if missing; an existing reparse point or file fails.
