@@ -22,6 +22,47 @@ std::array<float, 16> project(float x, float y, float z, float pitch) {
     std::memcpy(result.data(), &values, sizeof(values));
     return result;
 }
+// Position.w is supplied by the rasterizer. Verify the shader with actual
+// perspective and white panels lit only by ambient light (sun parallel).
+bool check_mist(NativeDevice& device) {
+    MeshViewer panel(device);
+    std::vector<MeshVertex> v;
+    std::vector<uint32_t> indices;
+    for (float z : {50.f, 150.f, 400.f}) {
+        auto first = uint32_t(v.size());
+        for (float y : {-.4f, .4f})
+            for (float x : {-.4f, .4f})
+                v.push_back({{x * z, y * z, z}, {1, 1, 1, 1}});
+        for (auto index : {0u, 1u, 2u, 2u, 1u, 3u})
+            indices.push_back(first + index);
+    }
+    panel.upload(v, indices);
+    unsigned start = 0;
+    bool ok = true;
+    for (float z : {50.f, 150.f, 400.f}) {
+        MeshDraw draw{start, 6, project(0, 0, 0, 0)};
+        start += 6;
+        draw.surface = MeshSurface::daylight;
+        draw.sun = {0, 1, 0};
+        const auto image =
+            panel.render_readback(64, 36, std::span(&draw, 1), true);
+        const float amount = 1 - std::exp2(-std::max(0.f, z - 75) * .0023f);
+        const float base[] = {.26098f + .18f * .64f, .26127f + .22f * .64f,
+                              .26221f + .29f * .64f};
+        const float fog[] = {.81f, .90f, .96f};
+        std::cout << "mist " << z << " m observed/expected";
+        for (unsigned c = 0; c < 3; ++c) {
+            const int sample =
+                std::to_integer<int>(image.pixels[(18 * 64 + 32) * 4 + c]);
+            const auto expected =
+                std::lround(255 * std::lerp(base[c], fog[c], amount));
+            std::cout << " " << sample << "/" << expected;
+            ok &= std::abs(sample - expected) <= 1;
+        }
+        std::cout << std::endl;
+    }
+    return ok;
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) try {
@@ -60,7 +101,10 @@ int wmain(int argc, wchar_t** argv) try {
         }
         std::cout << "spots " << placed << "/" << seen << " textures "
                   << textured << "/" << draws << '\n';
-        return placed && placed == seen && textured ? 0 : 12;
+        // Regression floor for the local MC 1.66 A corpus.
+        return seen == 70 && placed == seen && draws >= 1397 && textured >= 1380
+                   ? 0
+                   : 12;
     }
     if (argc != 1 && argc != 3)
         return 2;
@@ -76,8 +120,33 @@ int wmain(int argc, wchar_t** argv) try {
             m[12] * vp[0] * sign <= 0 || std::abs(m[14] + .5f * m[10]) > 1e-5f)
             return 9;
     }
+    // A horizontal roof three metres above a flat receiver projects
+    // five metres towards -Z, independently of the observer.
+    tdur::world::TerrainField flat;
+    const std::array<float, 4> heights{};
+    if (!flat.add_grid({0, 0, 0}, 768, 2, 2, heights, 1))
+        return 16;
+    std::array<std::byte, 12> edge{};
+    edge[0] = std::byte{99};
+    edge[3] = std::byte{255};
+    branch_border(edge, 3, 1);
+    if (edge[4] != edge[0] || edge[7] != std::byte{} || edge[8] != std::byte{})
+        return 38;
+    GroundShade field;
+    std::array<MeshVertex, 3> roof{};
+    roof[0].position = {3, 3, 20};
+    roof[1].position = {7, 3, 20};
+    roof[2].position = {3, 3, 24};
+    field.project(flat, {0, 0, 0}, roof, std::array<uint32_t, 3>{0, 1, 2},
+                  tdur::world::translation(0, 0, 0), true);
+    if (field.limited() ||
+        field.level().pixels[(16 * 768 + 4) * 4] != std::byte{235} ||
+        field.level().pixels[(21 * 768 + 4) * 4] != std::byte{})
+        return 17;
     NativeDevice device;
     device.initialize(true, false);
+    if (!check_mist(device))
+        return 36;
     std::cout << device.adapterName() << '\n';
     std::unique_ptr<NativeStream> stream;
     float x = 0, y = 3, z = 0;
@@ -103,7 +172,21 @@ int wmain(int argc, wchar_t** argv) try {
         auto start = uint32_t(vertices.size());
         for (float h : {1.f, 4.f})
             for (float dx : {-1.f, 1.f})
-                vertices.push_back({{xc + dx, h, 8}, {1, 1, 1, 1}});
+                vertices.push_back(
+                    {{xc + dx, h, 8}, {1, 1, 1, 1}, {}, {0, 0, 8}});
+        for (uint32_t i : {0u, 1u, 2u, 2u, 1u, 3u})
+            indices.push_back(start + i);
+    }
+    // Same projection as panel 2, different depths, common anchor.
+    for (float zPanel : {145.f, 105.f}) {
+        auto start = uint32_t(vertices.size());
+        for (float h : {1.f, 4.f})
+            for (float dx : {-1.f, 1.f})
+                vertices.push_back({{(1.6f + dx) * zPanel / 8,
+                                     3 + (h - 3) * zPanel / 8, zPanel},
+                                    {1, 1, 1, 1},
+                                    {},
+                                    {0, 0, 125}});
         for (uint32_t i : {0u, 1u, 2u, 2u, 1u, 3u})
             indices.push_back(start + i);
     }
@@ -156,6 +239,21 @@ int wmain(int argc, wchar_t** argv) try {
         }
         auto image = viewer.render_readback(960, 540, draws, true);
         if (!stream) {
+            if (fps == 30) {
+                std::vector<MeshDraw> level;
+                draw_horizon(level, 0, project(0, 1.3f, 0, 0), 0, 0);
+                const auto horizonImage =
+                    viewer.render_readback(960, 540, level, true);
+                for (unsigned channel = 0; channel < 3; channel++) {
+                    auto at = [&](size_t y) {
+                        return std::to_integer<int>(
+                            horizonImage.pixels[4 * (960 * y + 480) + channel]);
+                    };
+                    if (std::abs(at(269) - at(270)) > 2 ||
+                        std::abs(at(270) - at(271)) > 10)
+                        return 37;
+                }
+            }
             const auto background = viewer.render_readback(
                 960, 540, std::span(draws).first(2), true);
             const auto shaded = viewer.render_readback(
@@ -193,20 +291,35 @@ int wmain(int argc, wchar_t** argv) try {
                     using Detail = MeshDraw::Detail;
                     versions[0].detail = Detail::close;
                     versions[1].detail = Detail::distant;
-                    auto count = [&](std::span<const MeshDraw> parts) {
-                        auto pixels =
-                            viewer.render_readback(320, 180, parts, true);
-                        size_t n = 0;
+                    auto mask = [&](MeshDraw part) {
+                        auto pixels = viewer.render_readback(
+                            320, 180, std::span(&part, 1), true);
+                        std::vector<unsigned char> covered;
                         for (size_t i = 0; i < pixels.pixels.size(); i += 4)
-                            n += std::to_integer<unsigned>(
-                                     pixels.pixels[i + 1]) >
-                                 std::to_integer<unsigned>(pixels.pixels[i]) +
-                                     50;
-                        return n;
+                            covered.push_back(
+                                std::to_integer<unsigned>(
+                                    pixels.pixels[i + 1]) >
+                                std::to_integer<unsigned>(pixels.pixels[i]) +
+                                    50);
+                        return covered;
                     };
-                    const auto all = count(std::span(&panel, 1));
-                    const auto nearCount = count(std::span(versions).first(1));
-                    const auto farCount = count(std::span(versions).last(1));
+                    const auto full = mask(panel);
+                    const auto close = mask(versions[0]),
+                               farther = mask(versions[1]);
+                    const auto all = std::ranges::count(full, 1);
+                    const auto nearCount = std::ranges::count(close, 1);
+                    const auto farCount = std::ranges::count(farther, 1);
+                    for (size_t i = 0; i < full.size(); ++i)
+                        if (close[i] + farther[i] != full[i])
+                            return 14;
+                    if (depth == 125) {
+                        for (unsigned i = 0; i < 2; ++i) {
+                            versions[i].transform = project(0, 3, 0, 0);
+                            versions[i].first_index = 27 + 6 * i;
+                            if (mask(versions[i]) != (i == 0 ? close : farther))
+                                return 15;
+                        }
+                    }
                     std::cout << "depth " << depth << " all/near/far " << all
                               << "/" << nearCount << "/" << farCount << '\n';
                     if (!all || all != nearCount + farCount ||

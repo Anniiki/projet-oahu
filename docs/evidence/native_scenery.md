@@ -11,3 +11,10 @@
 - All eight observed MTP targets from LAY+0x3c point to data at +0x10.
   The same distinction applies to UVA from MTP+0x24. Synthetic tests
   check addresses and length, including rejection cases.
+
+## Scope of the rendering checks
+
+The scenery images used the software renderer. An earlier sampler cache
+check also opened a hardware device for its second request. See the
+[separate description of the cache checks](native_sun.md) for what each
+path now requests. Counts from a local game copy apply to that data set.

@@ -7,7 +7,7 @@
 - Volume is a linear amplitude gain. Pitch is a playback speed ratio (wave sample rate times pitch).
 - A looping instance starts at `(instance * length) / count`, the position `0x007D2CD0` requests on first play.
 - Resampling uses linear interpolation. Gain and speed vary linearly over each rendered block to avoid jumps between blocks. A stopped voice fades out over one block and restarts from the beginning.
-- No 3D positioning. A mono source feeds the first two output channels equally. All other channels stay silent. There is no distance cutoff without a listener position and no reverb (`nReverbInternal` is ignored).
+- No 3D positioning. A mono source feeds the first two output channels equally. All other channels stay silent. There is no distance cutoff without a listener position and the mixer ignores `nReverbInternal`. The optional [road sound controls](native_road_sound.md) include a separate delay.
 - The sum is multiplied by `master_gain` and clipped to [-1, 1]. Clipping is counted.
 - Safety limit of 64 source samples per output sample. Nonfinite input parameters are rejected.
 - **Modern rejection of nonfinite values**. XMBF document floats are read as stored. `0x007D2E20` can return a NaN volume or pitch (NaN curve point, `+inf` followed by `+inf`, NaN or infinite `fBaseVolume`). NaN fails its comparisons, so the instance gets a play request as in the game, whose voice code in the protected area has not been read. Here, if a sounding voice (looping instance played by `0x007D2E20` or active trigger) has nonfinite volume, pitch or gain (`volume * master_gain`), the block is rejected before any voice changes. The rendered buffer is silent and voices resume on the next valid block. A stopped voice or idle trigger does not cause rejection.
@@ -27,4 +27,4 @@ With a read-only copy of the data, `tdur_inspect_vehicle_sound --bank TT_Cpe_QS_
 
 ## Limits
 
-The sound differs from the game's output. Interpolation, linear gain and the absence of 3D positioning, reverb, Doppler effect and filtering are choices made for this project. Only car engine sounds play. Transmission, turbo, tires and aerodynamics remain silent. No one compared the results by ear with the game during this work.
+The sound differs from the game's output. For engine voices, interpolation, linear gain and the absence of 3D positioning, reverb, Doppler effect and filtering are choices made for this project. The driving sample still requests only engine sounds. Tyre noise and wind require explicit mixer controls. No one compared the results by ear with the game during this work.

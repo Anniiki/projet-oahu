@@ -13,6 +13,8 @@ struct MeshVertex {
     std::array<float, 3> position;
     std::array<float, 4> color;
     std::array<float, 2> texcoord{};
+    // Shared local anchor for both levels, independent of vertex depth.
+    std::array<float, 3> placement{};
 };
 
 // Tight RGBA8 UNORM rows, no gamma conversion, flip or premultiplication.
@@ -90,6 +92,8 @@ struct MirrorViewport {
     // Normalized viewport edges, before clipping against the window.
     float left{}, top{}, right{}, bottom{};
 };
+// Incoming light is the opposite of the fifth local SUNDIR.
+inline constexpr std::array<float, 3> LocalSun{0.f, .51018f, .86007f};
 struct MeshDraw {
     uint32_t first_index{};
     uint32_t index_count{};
@@ -98,12 +102,15 @@ struct MeshDraw {
     std::optional<uint32_t> texture_index{};
     MeshSampler sampler{};
     MeshSurface surface{MeshSurface::inspection};
-    std::array<float, 3> sun{0.45f, 0.48f, 0.76f};
+    std::array<float, 3> sun = LocalSun;
     MeshLayer layer{};
     MirrorViewport mirror{};
     // Complementary screen-door coverage for two versions of one object.
     enum class Detail { single, close, distant };
     Detail detail{};
+    // Local to sector XZ, for opaque shadow receivers only.
+    std::optional<uint32_t> shade_map{};
+    std::array<float, 4> map_x{1, 0, 0, 0}, map_z{0, 0, 1, 0};
 };
 
 // Optional pass recorded after the scene draws of a present or readback,

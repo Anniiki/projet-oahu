@@ -100,6 +100,7 @@ class Scenery {
         assets::Placement axes;
         std::vector<Part> parts;
         size_t vertices{}, indices{};
+        bool preferDetailed{};
     };
     std::shared_ptr<const assets::BankArchive> bank_;
     std::map<size_t, assets::Texture2DBKey> keys_;
@@ -198,6 +199,9 @@ class Scenery {
                     continue;
                 }
                 auto& model = it->second;
+                // V_BAN's last entry is a two-triangle atlas proxy.
+                // Keep the trunk even when there is no room for a pair.
+                model.preferDetailed = KeyName(node.instance_key) == "V_BAN";
                 const auto& m = instance.composed_transform;
                 model.axes = {{m[0], m[1], m[2]},
                               {m[4], m[5], m[6]},
@@ -258,7 +262,10 @@ class Scenery {
             }
             const auto& detail = found->second;
             auto alt = library.simple_.find(item.key);
-            const bool simplify = alt != library.simple_.end() &&
+            const bool fits = vertices_ + detail.vertices <= 500000 &&
+                              indices_ + detail.indices <= 1800000;
+            const bool simplify = (!detail.preferDetailed || !fits) &&
+                                  alt != library.simple_.end() &&
                                   !alt->second.parts.empty() &&
                                   alt->second.vertices < detail.vertices &&
                                   (detail.vertices > 340 ||
@@ -347,8 +354,8 @@ class Scenery {
                                 tint[k] =
                                     float((v.diffuse >> (16 - k * 8)) & 255U) /
                                     255.f;
-                        vertices.push_back(
-                            {item.frame.point(v.position), tint, v.texcoord});
+                        vertices.push_back({item.frame.point(v.position), tint,
+                                            v.texcoord, item.frame.origin});
                     }
                     for (auto index :
                          mesh.indices().subspan(p.first_index, p.index_count))

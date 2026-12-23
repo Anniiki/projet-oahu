@@ -430,6 +430,76 @@ void overflow_guard() {
     check(m->stats().non_finite_samples > 0 && m->stats().clipped_samples > 0,
           "NaN sums counted as silence, infinities saturated");
 }
+void road_mix() {
+    auto signal = [](RoadSound r, size_t block = 256) {
+        auto m = VehicleSoundMixer::create({}, {}).value();
+        MixerControls c;
+        c.road = r;
+        m.set_controls(c);
+        return render(m, 9600, block);
+    };
+    const auto silence = signal({});
+    check(peak(silence, 2, 0) == 0, "no road controls are silent");
+    const auto roll = signal({.speed = 1});
+    const auto wind = signal({.wind = 1});
+    const auto skid = signal({.scrub = 1});
+    check(peak(roll, 2, 0) > .005f && peak(wind, 2, 0) > .005f &&
+              peak(skid, 2, 0) > .005f && roll != wind && skid != roll,
+          "three distinct dry sounds");
+    const auto pass = signal({.traffic = 1, .traffic_hz = 175, .pan = 1});
+    double left = 0, right = 0;
+    for (size_t i = 0; i < pass.size(); i += 2) {
+        left += pass[i] * pass[i];
+        right += pass[i + 1] * pass[i + 1];
+    }
+    check(right > 10 * left && left > 0, "passing traffic on right");
+    const auto dry = signal({.impact = .85f, .event = 1});
+    const auto wet = signal({.impact = .85f, .room = 1, .event = 1});
+    check(peak(dry, 2, 0) > .02f && dry != wet &&
+              std::equal(dry.begin(), dry.begin() + 4128, wet.begin()),
+          "first reflection after 43 ms");
+    check(dry == signal({.impact = .85f, .event = 1}, 128),
+          "same event never retriggers on block boundaries");
+    auto run = [](int fps) {
+        auto mixer = VehicleSoundMixer::create({}, {}).value();
+        std::vector<float> out(2 * 48000);
+        int tick = 0;
+        for (int frame = 1; frame <= fps; frame++) {
+            while (tick < 90 * frame / fps) {
+                MixerControls c;
+                c.road = {float(tick) / 90,
+                          tick > 48 ? .3f : 0.f,
+                          .2f,
+                          .45f,
+                          97.f,
+                          float(tick) / 45 - 1,
+                          .55f,
+                          .45f,
+                          tick >= 40 ? 1u : 0u};
+                mixer.set_controls(c);
+                const auto a = size_t(tick) * 48000 / 90,
+                           b = size_t(tick + 1) * 48000 / 90;
+                check(bool(mixer.render(
+                          std::span(out).subspan(2 * a, 2 * (b - a)))),
+                      "one physics block");
+                ++tick;
+            }
+        }
+        check(tick == 90 && mixer.stats().frames == 48000 &&
+                  !mixer.stats().non_finite_samples &&
+                  !mixer.stats().clipped_samples,
+              "road output limits");
+        return out;
+    };
+    auto mix = run(30);
+    check(mix == run(144) && mix == run(1000), "identical PCM at three rates");
+    auto bad = VehicleSoundMixer::create({}, {}).value();
+    MixerControls c;
+    c.road.wind = std::numeric_limits<float>::quiet_NaN();
+    bad.set_controls(c);
+    check(!bad.render(mix) && peak(mix, 2, 0) == 0 && !bad.stats().frames,
+          "bad road controls refused before time advances");
+}
 } // namespace
 
 int main() {
@@ -440,6 +510,7 @@ int main() {
     non_finite_values();
     trigger_links();
     overflow_guard();
+    road_mix();
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

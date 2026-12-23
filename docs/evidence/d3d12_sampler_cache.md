@@ -109,6 +109,9 @@ hardware and WARP. The existing async, native, texture and depth tests and the
 - Actual misses and no LRU; late errors keeping the cache, 100 000 draws
   accepted, 100 001 and 257 distinct samplers rejected before
   allocation/recording; empty fallback kept.
+These counts describe an earlier revision. The software check now requests
+WARP twice and skips the other-device case, see [native_sun.md](native_sun.md).
+
 - Eight factory outputs rejected: E_OUTOFMEMORY, S_OK/null, wrong type,
   non-visible heap, wrong size, other device, reuse of the current heap,
   S_FALSE. An actual CPU index growth fails through an injected `bad_alloc`,

@@ -29,3 +29,33 @@ The default CTest entry `d3d12_scenery_warp` uses synthetic data and a
 software adapter. The optional local bank mode is separate. The default
 entry cannot establish coverage of the island or behaviour in the game.
 The [traffic note](native_traffic.md) distinguishes the two projections.
+
+## Detail selection and shadows
+
+The exterior reader starts at entry zero. For placed objects, the detailed
+model uses entry one when there are at least three entries and zero
+otherwise. The last entry is useful only if it has fewer vertices.
+The loader can simplify a model above 340 vertices or when the detailed
+model would take a page over 375,000 vertices or 1,350,000 indices.
+The banana tree (`V_BAN`) keeps its detailed trunk when it fits within
+500,000 vertices and 1,800,000 indices for the page. A second version
+can still be added if there is room. Without common textures the loader
+skips exterior scenes and paired models.
+
+For the scenery texture `v_arbu2.2db`, fully transparent pixels borrow
+the average colour of adjacent opaque pixels before filtering. The
+alpha channel and the source file stay unchanged. This reduces dark
+edges without adding missing leaves. A synthetic three-pixel strip
+checks that the colour reaches the first neighbour only.
+
+Each pair shares the placement origin. The shader uses the projected
+depth of that origin for both masks. The synthetic check compares equal
+silhouettes pixel by pixel, including panels at 145 and 105 metres with
+a common anchor at 125 metres. Different outlines and alpha cutouts can
+still leave gaps. See [ground shadows](native_sun.md) for the limits of
+the sector map.
+
+The optional local --spots check expects all 70 banks in the reference
+set and at least 1,397 draws, including 1,380 textured draws. Counts
+for other editions may differ. The image checks use WARP. The older
+sampler cache check also opened a hardware device.

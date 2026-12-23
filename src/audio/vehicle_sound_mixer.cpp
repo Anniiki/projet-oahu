@@ -37,6 +37,7 @@ VehicleSoundMixer::create(const VehicleSoundConfig& config,
     out.config_ = config;
     out.waves_ = std::move(car_waves);
     out.mixer_ = std::move(mixer);
+    out.echoes_.resize(size_t(out.mixer_.output_rate) * 43 / 1000);
     const auto supplied = [&](std::int32_t p) {
         return std::ranges::find(out.mixer_.supplied_parameters, p) !=
                out.mixer_.supplied_parameters.end();
@@ -115,6 +116,12 @@ VehicleSoundMixer::render(std::span<float> interleaved) {
     if (interleaved.size() % channels)
         return fail(VehicleSoundErrorCode::invalid_config,
                     "Buffer is not a whole number of frames");
+    const auto& road = controls_.road;
+    for (auto v : {road.speed, road.scrub, road.wind, road.traffic,
+                   road.traffic_hz, road.pan, road.impact, road.room})
+        if (!std::isfinite(v))
+            return fail(VehicleSoundErrorCode::missing_input,
+                        "Non-finite road sound");
     const std::size_t frames = interleaved.size() / channels;
     for (const auto p : mixer_.supplied_parameters)
         if (!std::isfinite(controls_.parameters[std::size_t(p)]))
@@ -253,6 +260,8 @@ VehicleSoundMixer::render(std::span<float> interleaved) {
         voices_[n] = {info.index, v.instance, v.active,
                       v.gain,     v.rate,     v.position};
     }
+    if (frames)
+        add_road(interleaved);
     for (auto& x : interleaved) {
         // Last guard: finite gains can still overflow in a ramp or a sum
         // (inf - inf); such a sample leaves as silence and is counted, an
@@ -273,6 +282,66 @@ VehicleSoundMixer::render(std::span<float> interleaved) {
     ++stats_.blocks;
     stats_.max_active_voices = std::max(stats_.max_active_voices, active);
     return {};
+}
+
+// Keep the phases, filters and cross-fed delay between audio requests.
+// No allocation, locks, files or host random generator on this path.
+void VehicleSoundMixer::add_road(std::span<float> out) {
+    const auto& r = controls_.road;
+    auto unit = [](float v) { return std::clamp(v, 0.f, 1.f); };
+    if (r.event != event_) {
+        event_ = r.event;
+        strike_ = unit(r.impact);
+    }
+    const auto channels = mixer_.output_channels;
+    const float dt = 1.f / float(mixer_.output_rate);
+    const float decay = std::exp(-13.f * dt);
+    const float gain = mixer_.master_gain * unit(controls_.master_volume);
+    const float wet = unit(r.room);
+    const auto approach = [dt](float& a, float b) { a += (b - a) * (80 * dt); };
+    const auto wave = [](float& phase, float step) {
+        phase += step;
+        phase -= std::floor(phase);
+        return std::sin(6.283185307f * phase);
+    };
+    for (size_t base = 0; base < out.size(); base += channels) {
+        approach(speed_, unit(r.speed));
+        approach(wind_, unit(r.wind));
+        approach(scrub_, unit(r.scrub));
+        approach(other_, unit(r.traffic));
+        approach(pan_, std::clamp(r.pan, -1.f, 1.f));
+        seed_ = 1664525u * seed_ + 1013904223u;
+        const float noise = float(seed_ >> 8) / 8388608.f - 1.f;
+        breeze_ += (noise - breeze_) * 1150.f * dt;
+        rolling_ += (noise - rolling_) * 6100.f * dt;
+        thump_ += (noise - thump_) * 730.f * dt;
+        const float tyres =
+            .095f * speed_ * (rolling_ - breeze_) +
+            .047f * scrub_ *
+                wave(squeal_, dt * (720.f + 115.f * rolling_ + 185.f * speed_));
+        const float crash = strike_ * (1.15f * thump_ + .22f * rolling_);
+        strike_ *= decay;
+        if (strike_ < 1.e-7f)
+            strike_ = 0;
+        const float fundamental =
+            wave(phase_, dt * std::clamp(r.traffic_hz, 35.f, 420.f));
+        const float traffic = .061f * other_ * fundamental *
+                              (.75f + .25f * std::cos(12.5663706f * phase_));
+        const auto delayed = echoes_[echo_at_];
+        for (unsigned c = 0; c < std::min(channels, 2u); ++c) {
+            const auto idx = base + c;
+            const float p = channels == 1 ? 0.f : (c ? pan_ : -pan_);
+            out[idx] += gain * (tyres + .28f * wind_ * breeze_ + crash +
+                                traffic * (1.f + p));
+            const float tail = delayed[channels == 1 ? 0u : 1u - c];
+            const float dry =
+                std::isfinite(out[idx]) ? std::clamp(out[idx], -1.f, 1.f) : 0.f;
+            echoes_[echo_at_][c] = dry + tail * .37f;
+            out[idx] += unit(controls_.master_volume) * wet * .21f * tail;
+        }
+        if (++echo_at_ == echoes_.size())
+            echo_at_ = 0;
+    }
 }
 
 } // namespace tdur::audio

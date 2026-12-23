@@ -10,8 +10,9 @@ commercial resource and launch no game.
 
 ## Public contract
 
-- `MeshVertex` adds `texcoord` after `color`: position 0, color 12, UV 28,
-  stride 36 bytes. All components must be finite.
+- `MeshVertex` adds `texcoord` after `color`: position 0, color 12, UV 28.
+  The scenery work later added `placement` at 36, for a stride of 48 bytes.
+  All components must be finite.
 - `MeshTextureLevel{width,height,pixels}` holds tightly packed RGBA8 rows,
   without sRGB, flipping, gamma conversion or premultiplication. Each
   following level halves both dimensions, with a minimum of 1. Partial chains

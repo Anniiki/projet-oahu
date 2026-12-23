@@ -11,9 +11,10 @@
 namespace tdur::render::d3d12 {
 namespace {
 constexpr uint64_t MaxBytes = 256ULL * 1024 * 1024;
-static_assert(sizeof(MeshVertex) == 36);
+static_assert(sizeof(MeshVertex) == 48);
 static_assert(offsetof(MeshVertex, color) == 12);
 static_assert(offsetof(MeshVertex, texcoord) == 28);
+static_assert(offsetof(MeshVertex, placement) == 36);
 
 uint64_t ImageBytes(uint32_t width, uint32_t height) {
     const uint64_t bytes = uint64_t(width) * height * 4;
@@ -232,12 +233,14 @@ struct MeshViewer::Impl {
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         samplerIncrement = device->GetDescriptorHandleIncrementSize(
             D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-        std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges{};
+        std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges{};
         ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
-        std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
+        std::array<D3D12_ROOT_PARAMETER, 4> parameters{};
+        ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[2].BaseShaderRegister = 1;
         parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[0].Constants.Num32BitValues = 24;
+        parameters[0].Constants.Num32BitValues = 32;
         parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         for (size_t i = 0; i < ranges.size(); ++i) {
             ranges[i].NumDescriptors = 1;
@@ -264,9 +267,9 @@ struct MeshViewer::Impl {
                                           IID_PPV_ARGS(&root)),
               "Create mesh root signature");
         const auto vertex = Compile(R"(
-cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; float4 illumination; };
-struct Output { float4 position : SV_Position; float4 color : COLOR0; float3 local : TEXCOORD0; float2 uv : TEXCOORD1; float distanceZ : TEXCOORD2; };
-Output main(float3 position : POSITION, float4 color : COLOR0, float2 uv : TEXCOORD0) {
+cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; float4 illumination; float4 mapX; float4 mapZ; };
+struct Output { float4 position : SV_Position; float4 color : COLOR0; float3 local : TEXCOORD0; float2 uv : TEXCOORD1; nointerpolation float distanceZ : TEXCOORD2; };
+Output main(float3 position : POSITION, float4 color : COLOR0, float2 uv : TEXCOORD0, float3 anchor : TEXCOORD1) {
     Output output;
     output.position = mul(float4(position, 1), transform);
     output.color = color;
@@ -275,14 +278,15 @@ Output main(float3 position : POSITION, float4 color : COLOR0, float2 uv : TEXCO
         output.local=output.position.xyz;
         output.position=float4(position.xy,0.999999,1);
     }
-    output.distanceZ = output.position.w;
+    output.distanceZ = mul(float4(anchor,1),transform).w;
     output.uv = uv;
     return output;
 })",
                                     "vs_5_0");
         const auto pixel = Compile(R"(
-cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; float4 illumination; };
+cbuffer Inspection : register(b0) { row_major float4x4 transform; float4 options; float4 illumination; float4 mapX; float4 mapZ; };
 Texture2D<float4> source : register(t0);
+Texture2D<float4> castMap : register(t1);
 SamplerState sourceSampler : register(s0);
 float hashCell(float2 p) {
     float3 v = frac(float3(p.xyx)*float3(.1031,.11369,.13787));
@@ -295,11 +299,12 @@ float noise2(float2 p) {
     return lerp(lerp(hashCell(i),hashCell(i+float2(1,0)),f.x),
                 lerp(hashCell(i+float2(0,1)),hashCell(i+1),f.x),f.y);
 }
+static const float3 horizonTint = float3(.81,.90,.96);
 float3 daylightSky(float3 ray) {
-    float3 sun=normalize(float3(.45,.48,.76));
+    float3 sun=normalize(illumination.xyz);
     float glow=saturate(dot(ray,sun));
     float h=saturate(ray.y);
-    float3 sky=lerp(float3(.81,.90,.96),float3(.055,.32,.67),
+    float3 sky=lerp(horizonTint,float3(.055,.32,.67),
                     1-exp2(-4.3*h));
     sky+=float3(.38,.28,.18)*pow(glow,12);
     float2 p=ray.xz*(2.5 / max(.06,h))+float2(3.4,1.7);
@@ -309,10 +314,10 @@ float3 daylightSky(float3 ray) {
     sky=lerp(sky,lerp(float3(.74,.82,.91),float3(1,.994,.96),
                       saturate((.79-n)*4+glow*.48)),cloud);
     sky+=float3(1,.9,.72)*(pow(glow,220)*.55+smoothstep(.99976,.99988,glow));
-    return sky;
+    return lerp(horizonTint,sky,smoothstep(0,.035,h));
 }
 
-float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local : TEXCOORD0, float2 uv : TEXCOORD1, float distanceZ : TEXCOORD2) : SV_Target {
+float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local : TEXCOORD0, float2 uv : TEXCOORD1, nointerpolation float distanceZ : TEXCOORD2) : SV_Target {
     if(options.z==1)return float4(daylightSky(normalize(local)),1);
     if(options.z==6){
         float2 delta=uv*2-1;
@@ -320,13 +325,24 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
         return float4(.025,.037,.052,.65*saturate(falloff*2.15));
     }
     if(options.z==5){
-        float depth=1/max(position.w,.000001);
+        float depth=position.w;
         float2 p=local.xz*(6.2831853/512);
         float ripple=sin(dot(p,float2(87,264)))+.45*sin(dot(p,float2(251,-81)));
         float glint=pow(saturate(ripple*.68),8)*exp2(-depth*.011);
         float3 water=lerp(float3(.018,.47,.54),float3(.025,.25,.45),saturate(depth*.005));
         water+=float3(.56,.74,.72)*glint;
-        return float4(lerp(water,float3(.81,.90,.96),1-exp2(-depth*.0016)),1);
+        // The ocean is a horizontal plane. At car height even a 200 m
+        // fade fits in just a few pixels. Also taper by the grazing angle.
+        float3 eyeRow=transform._m03_m13_m23;
+        float3 rightRow=transform._m00_m10_m20;
+        float3 upRow=transform._m01_m11_m21;
+        float4 projected=mul(float4(local,1),transform);
+        float3 ray=eyeRow*projected.w
+            +rightRow*(projected.x/max(dot(rightRow,rightRow),1e-8))
+            +upRow*(projected.y/max(dot(upRow,upRow),1e-8));
+        float elevation=abs(ray.y)*rsqrt(max(dot(ray,ray),1e-8));
+        float visible=exp2(-depth*.0016)*smoothstep(0,.043,elevation);
+        return float4(lerp(horizonTint,water,visible),1);
     }
     if (options.y > 0.5) {
         color *= source.Sample(sourceSampler, uv);
@@ -336,14 +352,26 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
         n*=rsqrt(max(dot(n,n),1e-20));
         float3 sun=normalize(illumination.xyz);
         float diffuse=abs(dot(n,sun));
-        float3 ambient=lerp(float3(.42,.49,.59),float3(.61,.67,.73),abs(n.y));
-        float3 lit=color.rgb*(ambient+diffuse*float3(.80,.72,.56));
+        float3 ambient=float3(.26098,.26127,.26221)+float3(.18,.22,.29)*(.64+.36*abs(n.y));
+        float3 lit=color.rgb*(ambient+diffuse*float3(.96809,.96856,.82286));
+        if(illumination.w>0){
+            float4 pointLocal=float4(local,1);
+            float2 tile=float2(dot(pointLocal,mapX),dot(pointLocal,mapZ));
+            float2 px=tile-.5;
+            int2 cell=int2(floor(px));
+            float2 f=frac(px);
+            float a=lerp(castMap.Load(int3(cell,0)).r,castMap.Load(int3(cell+int2(1,0),0)).r,f.x);
+            float b=lerp(castMap.Load(int3(cell+int2(0,1),0)).r,castMap.Load(int3(cell+1,0)).r,f.x);
+            float contact=lerp(a,b,f.y)*(1-smoothstep(115.0,210.0,position.w));
+            lit*=lerp(float3(1,1,1),float3(.48,.55,.65),contact);
+        }
         if(options.z==7) {
             float3 tint=lerp(float3(.085,.18,.26),float3(.64,.83,.94),abs(n.y));
             return float4(lerp(tint,color.rgb,.18),.37);
         }
         if(options.z==4) {
-            clip(color.a-.4);
+            // Mip coverage of narrow leaves. Keep the fully transparent cut.
+            clip(color.a-.24);
             if(options.w>0) {
                 // Screen-door crossfade with complementary samples. No
                 // order-dependent blending or frame-number noise.
@@ -354,13 +382,29 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
                 if(options.w==2 && threshold >= blend) discard;
             }
             lit=color.rgb*(float3(.65,.71,.76)+diffuse*float3(.49,.43,.33));
+            // Lift only very dark masked texels, not untextured models.
+            if(options.y>.5 && color.a<.99)
+                lit=max(lit,float3(.065,.105,.04));
         }
         if(options.z==3) {
-            lit+=float3(.067,.119,.17)*pow(abs(n.y),3);
-            lit+=float3(1,.97,.86)*.38*pow(diffuse,28);
+            // Recover a local eye ray from the three projection columns.
+            float4 c=mul(float4(local,1),transform);
+            float3 x=transform._m00_m10_m20;
+            float3 y=transform._m01_m11_m21;
+            float3 z=transform._m03_m13_m23;
+            float3 v=x*c.x/max(dot(x,x),1e-8)+y*c.y/max(dot(y,y),1e-8)+z*c.w;
+            v*=rsqrt(max(dot(v,v),1e-8));
+            float3 r=reflect(v,n);
+            float shine=pow(saturate(dot(r,sun)),80);
+            float grazing=pow(1-saturate(abs(dot(n,v))),4);
+            float3 env=lerp(float3(.15,.16,.13),float3(.86,.91,.98),smoothstep(-.06,.05,r.y));
+            env=lerp(env,float3(.14,.41,.76),saturate(r.y*1.6));
+            float localLight=lerp(1,.6+.4*diffuse,.65);
+            lit=lerp(lit,env*1.13750*localLight,.095+.34*grazing);
+            lit+=float3(1.31373,1.29412,1.27451)*shine*.77;
         }
-        float mist=1-exp2(-max(0,1/max(position.w,.000001)-75)*.0023);
-        return float4(lerp(lit,float3(.81,.90,.96),mist),color.a);
+        float mist=1-exp2(-max(0,position.w-75)*.0023);
+        return float4(lerp(lit,horizonTint,mist),color.a);
     }
     float shade = 1;
     if (options.x > 0.5) {
@@ -380,6 +424,8 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
             {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12,
              D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
             {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 28,
+             D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, 36,
              D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pso{};
         pso.pRootSignature = root.Get();
@@ -499,6 +545,9 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
             if (draw.texture_index && *draw.texture_index >= textures.size()) {
                 throw std::invalid_argument("Mesh texture index not uploaded");
             }
+            if (draw.shade_map && (*draw.shade_map >= textures.size() ||
+                                   draw.surface != MeshSurface::daylight))
+                throw std::invalid_argument("Invalid shadow receiver");
             (void)SamplerDescription(draw.sampler);
         }
     }
@@ -744,7 +793,7 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
                 ++ordinal;
                 continue;
             }
-            std::array<float, 24> constants{};
+            std::array<float, 32> constants{};
             std::copy(draw.transform.begin(), draw.transform.end(),
                       constants.begin());
             constants[16] = lighting ? 1.0f : 0.0f;
@@ -752,6 +801,15 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
             constants[18] = float(draw.surface);
             constants[19] = float(draw.detail);
             std::ranges::copy(draw.sun, constants.begin() + 20);
+            if (draw.shade_map) {
+                constants[23] = 1;
+                std::ranges::copy(draw.map_x, constants.begin() + 24);
+                std::ranges::copy(draw.map_z, constants.begin() + 28);
+            }
+            commands->SetGraphicsRootDescriptorTable(
+                3, GpuHandle(srvHeap.Get(),
+                             draw.shade_map ? *draw.shade_map + 1 : 0,
+                             srvIncrement));
             commands->SetGraphicsRoot32BitConstants(0, UINT(constants.size()),
                                                     constants.data(), 0);
             const uint32_t textureSlot =
@@ -819,6 +877,9 @@ void MeshViewer::upload(std::span<const MeshVertex> vertices,
                 throw std::invalid_argument("Mesh position must be finite");
             }
         }
+        for (float value : vertex.placement)
+            if (!std::isfinite(value))
+                throw std::invalid_argument("Mesh placement must be finite");
         for (const auto value : vertex.color) {
             if (!std::isfinite(value)) {
                 throw std::invalid_argument("Mesh color must be finite");

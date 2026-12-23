@@ -482,6 +482,33 @@ struct GpuTextures {
     std::vector<d3d12::MeshTexture> gpu;
     std::uint64_t bytes{};
 };
+// This binary cutout has black RGB outside the branches. Give transparent
+// neighbours the local branch colour before bilinear filtering. Alpha and
+// source bytes are unchanged. Apply only to the observed scenery map.
+inline void branch_border(std::span<std::byte> pixels, uint32_t width,
+                          uint32_t height) {
+    if (!width || !height || uint64_t(width) * height != pixels.size() / 4)
+        return;
+    for (uint32_t y = 0; y < height; y++)
+        for (uint32_t x = 0; x < width; x++) {
+            auto dst = 4 * (size_t(y) * width + x);
+            if (pixels[dst + 3] != std::byte{})
+                continue;
+            unsigned n = 0, sum[3]{};
+            for (uint32_t j = y ? y - 1 : y; j < height && j <= y + 1; ++j)
+                for (uint32_t i = x ? x - 1 : x; i < width && i <= x + 1; ++i) {
+                    auto src = 4 * (size_t(j) * width + i);
+                    if (pixels[src + 3] != std::byte{255})
+                        continue;
+                    ++n;
+                    for (size_t c = 0; c < 3; c++)
+                        sum[c] += std::to_integer<unsigned>(pixels[src + c]);
+                }
+            if (n)
+                for (size_t c = 0; c < 3; c++)
+                    pixels[dst + c] = std::byte(sum[c] / n);
+        }
+}
 inline GpuTextures DecodeTextures(std::span<const world::ZoneTexture> textures,
                                   std::uint32_t max_size,
                                   size_t scenery_start = SIZE_MAX) {
@@ -515,6 +542,9 @@ inline GpuTextures DecodeTextures(std::span<const world::ZoneTexture> textures,
             if (!image)
                 throw std::runtime_error("Texture pixels: " +
                                          image.error().detail);
+            if (result.decoded.size() >= scenery_start &&
+                texture.bank->entries()[texture.member].name == "v_arbu2.2db")
+                branch_border(image->pixels, image->width, image->height);
             result.bytes += image->pixels.size();
             mips.push_back(std::move(*image));
         }

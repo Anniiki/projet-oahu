@@ -404,13 +404,20 @@ void ProveCache(NativeDevice& native, bool warp) {
     auto changed = draws;
     changed[0].sampler.address_u = MeshAddressMode::mirror;
     NativeDevice another;
-    another.initialize(!warp);
+    // D3D12 can return the same device for two requests on one adapter.
+    // Only the hardware trial can prove rejection across adapters.
+    another.initialize(true);
+    if (!warp)
+        Require(native.device() != another.device(),
+                "Mixed trial requires two distinct devices");
     factory->foreign = another.device();
     factory->reuseHeap = factory->lastCreated;
     for (auto failure :
          {Failure::oom, Failure::null_heap, Failure::wrong_type,
           Failure::invisible, Failure::wrong_count, Failure::foreign_device,
           Failure::reused_heap, Failure::false_success}) {
+        if (warp && failure == Failure::foreign_device)
+            continue;
         factory->failure = failure;
         RefusesUnchanged(changed,
                          "factory mode " + std::to_string(unsigned(failure)));
@@ -421,6 +428,8 @@ void ProveCache(NativeDevice& native, bool warp) {
                     beforeFailure.generation,
                 "Factory refusal invalidated old layout hit");
     }
+    Require(proof.factory_refusals == (warp ? 7u : 8u),
+            "Factory refusal coverage mismatch");
     factory->reuseHeap.Reset();
     auto growth = std::vector<MeshDraw>(
         viewer.sampler_cache_metrics().workspace_index_capacity + 1,

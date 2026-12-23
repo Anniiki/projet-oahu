@@ -2,6 +2,7 @@
 #include "native_hud.hpp"
 #include "native_obstacles.hpp"
 #include "native_scenery.hpp"
+#include "native_sun.hpp"
 #include "tdur/world/contact_field.hpp"
 #include "tdur/world/sector_edges.hpp"
 #include "tdur/world/terrain_field.hpp"
@@ -279,8 +280,43 @@ class NativeStream final : public d3d12::MeshOverlay {
             ++load.refusals[load.zone.parts()[draw.part].label + ": " +
                             material_miss(draw.miss)];
         }
-        const auto textures = DecodeTextures(used, options_.texture_size,
-                                             load.zone.textures().size());
+        auto textures = DecodeTextures(used, options_.texture_size,
+                                       load.zone.textures().size());
+        std::optional<GroundShade> shade;
+        std::optional<uint32_t> shade_slot;
+        d3d12::MeshTextureLevel level;
+        const auto oMap = location->origin();
+        size_t mip_count = 0;
+        for (const auto& texture : textures.gpu)
+            mip_count += texture.levels.size();
+        if (textures.gpu.size() < d3d12::MeshViewer::MaxTextures &&
+            mip_count < d3d12::MeshViewer::MaxTotalMipLevels &&
+            textures.bytes + 768 * 768 * 4 <=
+                d3d12::MeshViewer::MaxTextureBytes) {
+            shade.emplace();
+            auto range = std::span(indices);
+            for (const auto& src : load.zone.draws()) {
+                if (load.zone.parts()[src.part].label.starts_with("spot "))
+                    shade->project(
+                        page->ground, oMap, vertices,
+                        range.subspan(src.first_index, src.index_count),
+                        src.world, true);
+            }
+            const auto pose = world::translation(oMap[0], oMap[1], oMap[2]);
+            for (const auto& batch : batches)
+                if (batch.detail != d3d12::MeshDraw::Detail::close)
+                    shade->project(
+                        page->ground, oMap, vertices,
+                        range.subspan(batch.first_index, batch.index_count),
+                        pose, false);
+            if (shade->limited())
+                ++load.refusals["shadow pixel budget"];
+            level = shade->level();
+            textures.bytes += level.pixels.size();
+            shade_slot = uint32_t(textures.gpu.size());
+            textures.gpu.push_back({std::span(&level, 1)});
+        } else
+            ++load.refusals["shadow texture budget"];
         page->bytes = vertices.size() * sizeof(d3d12::MeshVertex) +
                       indices.size() * sizeof(uint32_t) +
                       size_t(textures.bytes);
@@ -302,6 +338,14 @@ class NativeStream final : public d3d12::MeshOverlay {
             if (load.zone.parts()[src.part].label.ends_with(" terrain")) {
                 const auto o = location->origin();
                 m = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, o[0], o[1], o[2], 1};
+            }
+            local_light(draw, m);
+            const auto& label = load.zone.parts()[src.part].label;
+            if (shade_slot && (label.ends_with(" terrain") ||
+                               label.ends_with(" road network"))) {
+                draw.shade_map = shade_slot;
+                draw.map_x = {m[0], m[4], m[8], m[12] - oMap[0]};
+                draw.map_z = {m[2], m[6], m[10], m[14] - oMap[2]};
             }
             page->transforms.push_back(m);
             page->draws.push_back(draw);

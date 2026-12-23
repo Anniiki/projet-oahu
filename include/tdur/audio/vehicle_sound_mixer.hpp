@@ -28,7 +28,8 @@ namespace tdur::audio {
 //   out over one block and restarts from its start offset;
 // - no 3D: a mono source goes equally to the first two output channels,
 //   other channels stay silent; no distance gate unless the host gives a
-//   listener distance; no reverb (nReverbInternal is ignored);
+//   listener distance; optional synthetic road mix (nReverbInternal is
+//   ignored);
 // - the sum is multiplied by master_gain and saturated to [-1, 1]; a NaN
 //   left by an overflow becomes silence (counted);
 // - a trigger whose pitch falls under 0.001 fades out like a stopped voice.
@@ -68,7 +69,14 @@ struct MixerSampleInfo {
     MixerSampleStatus status{};
 };
 
+// Native-client synthesis, independent of any bank's SampleFiles.
+struct RoadSound {
+    float speed{}, scrub{}, wind{}, traffic{}, traffic_hz{}, pan{}, impact{},
+        room{};
+    uint32_t event{};
+};
 struct MixerControls {
+    RoadSound road{};
     std::array<float, ParameterCount> parameters{};
     std::array<std::uint32_t, MaxInstances> playback_flags{};
     float master_volume = 1.0f;
@@ -147,6 +155,12 @@ class VehicleSoundMixer {
     std::vector<SampleMix> mixes_; // One per voice, filled by render().
     MixerControls controls_;
     MixerStats stats_;
+    void add_road(std::span<float> out);
+    std::vector<std::array<float, 2>> echoes_;
+    size_t echo_at_{};
+    uint32_t seed_ = 0x63214u, event_{};
+    float breeze_{}, rolling_{}, thump_{}, strike_{}, phase_{}, squeal_{};
+    float speed_{}, scrub_{}, wind_{}, other_{}, pan_{};
 };
 
 } // namespace tdur::audio
