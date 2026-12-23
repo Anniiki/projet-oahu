@@ -139,6 +139,12 @@ if(TDUR_BUILD_SDL_GAMEPADS)
     target_include_directories(tdur_sdl_gamepads PUBLIC include)
     target_link_libraries(tdur_sdl_gamepads PUBLIC SDL3::SDL3-static)
     tdur_compile_options(tdur_sdl_gamepads)
+
+    # Driving commands of the native client: bindings to controls.
+    add_library(tdur_drive_commands STATIC src/input/drive_commands.cpp)
+    target_include_directories(tdur_drive_commands PUBLIC include)
+    target_link_libraries(tdur_drive_commands PUBLIC tdur_controller_bindings)
+    tdur_compile_options(tdur_drive_commands)
 endif()
 
 add_library(tdur_xtea_words STATIC src/crypto/xtea_words.cpp)
@@ -160,6 +166,45 @@ add_library(tdur_assets STATIC
 target_include_directories(tdur_assets PUBLIC include)
 target_link_libraries(tdur_assets PUBLIC tdur_xtea_words)
 tdur_compile_options(tdur_assets)
+
+# Terrain tiles of the world banks and the level spot table.
+add_library(tdur_terrain_heightmap STATIC src/assets/terrain_heightmap.cpp)
+target_include_directories(tdur_terrain_heightmap PUBLIC include)
+tdur_compile_options(tdur_terrain_heightmap)
+
+add_library(tdur_world_spots STATIC src/assets/world_spots.cpp)
+target_include_directories(tdur_world_spots PUBLIC include)
+tdur_compile_options(tdur_world_spots)
+
+# World zone of the native client: placement by the reconstructed
+# 705190, terrain tiles and scene instances assembled in one buffer.
+add_library(tdur_world_zone STATIC src/world/world_zone.cpp)
+target_link_libraries(tdur_world_zone PUBLIC
+    tdur_assets tdur_terrain_heightmap tdur_startup_world_loaders)
+tdur_compile_options(tdur_world_zone)
+
+# Ground queries on the drawn terrain triangles.
+add_library(tdur_terrain_field STATIC src/world/terrain_field.cpp)
+target_link_libraries(tdur_terrain_field PUBLIC tdur_terrain_heightmap)
+tdur_compile_options(tdur_terrain_field)
+
+# Traffic road graph and its population data.
+add_library(tdur_road_network_ia STATIC src/assets/road_network_ia.cpp)
+target_include_directories(tdur_road_network_ia PUBLIC include)
+tdur_compile_options(tdur_road_network_ia)
+
+add_library(tdur_traffic_config STATIC src/assets/traffic_config.cpp)
+target_link_libraries(tdur_traffic_config PUBLIC tdur_assets)
+tdur_compile_options(tdur_traffic_config)
+
+# Lane graph and traffic cars of the native client (new policy).
+add_library(tdur_traffic_lanes STATIC src/world/traffic_lanes.cpp)
+target_link_libraries(tdur_traffic_lanes PUBLIC tdur_road_network_ia)
+tdur_compile_options(tdur_traffic_lanes)
+
+add_library(tdur_traffic_flow STATIC src/game/traffic_flow.cpp)
+target_link_libraries(tdur_traffic_flow PUBLIC tdur_traffic_lanes)
+tdur_compile_options(tdur_traffic_flow)
 
 add_library(tdur_vmf_image_bindings STATIC src/assets/vmf_image_bindings.cpp)
 target_include_directories(tdur_vmf_image_bindings PUBLIC include)
@@ -358,6 +403,75 @@ add_library(tdur_fixed_step STATIC src/game/fixed_step.cpp)
 target_include_directories(tdur_fixed_step PUBLIC include)
 tdur_compile_options(tdur_fixed_step)
 
+# Native client driving loop: fixed-step service, chase camera and
+# the inspection vehicle model. New policies, see their evidence notes.
+add_library(tdur_fixed_step_pump STATIC src/game/fixed_step_pump.cpp)
+target_link_libraries(tdur_fixed_step_pump PUBLIC tdur_fixed_step)
+tdur_compile_options(tdur_fixed_step_pump)
+
+add_library(tdur_chase_camera STATIC src/game/chase_camera.cpp)
+target_include_directories(tdur_chase_camera PUBLIC include)
+tdur_compile_options(tdur_chase_camera)
+
+add_library(tdur_drive_vehicle STATIC src/physics/drive_vehicle.cpp)
+target_link_libraries(tdur_drive_vehicle PUBLIC tdur_adaptive_automatic)
+tdur_compile_options(tdur_drive_vehicle)
+
+# Physical data of the cars: reader of the data files, catalog of a
+# game copy, tuning of the inspection model and its straight-line bench.
+add_library(tdur_car_physics STATIC src/assets/car_physics.cpp)
+target_link_libraries(tdur_car_physics PUBLIC tdur_assets)
+tdur_compile_options(tdur_car_physics)
+
+add_library(tdur_car_physics_catalog STATIC src/game/car_physics_catalog.cpp)
+target_link_libraries(tdur_car_physics_catalog PUBLIC tdur_car_physics)
+tdur_compile_options(tdur_car_physics_catalog)
+
+add_library(tdur_car_tuning STATIC src/physics/car_tuning.cpp)
+target_link_libraries(tdur_car_tuning PUBLIC tdur_car_physics
+    tdur_drive_vehicle)
+tdur_compile_options(tdur_car_tuning)
+
+add_library(tdur_vehicle_bench STATIC src/physics/vehicle_bench.cpp)
+target_link_libraries(tdur_vehicle_bench PUBLIC tdur_drive_vehicle)
+tdur_compile_options(tdur_vehicle_bench)
+
+add_executable(tdur_inspect_car_physics src/car_physics_inspector_main.cpp)
+target_link_libraries(tdur_inspect_car_physics PRIVATE
+    tdur_car_physics_catalog tdur_car_tuning tdur_vehicle_bench)
+tdur_compile_options(tdur_inspect_car_physics)
+
+# Vehicle sound: WAVE/MS ADPCM and XMBF readers, the sound model
+# of 0x007D33B0/0x007D2E20, its player (new policy) and the WASAPI output.
+add_library(tdur_wave_adpcm STATIC src/assets/wave_adpcm.cpp)
+target_include_directories(tdur_wave_adpcm PUBLIC include)
+tdur_compile_options(tdur_wave_adpcm)
+
+add_library(tdur_xmb_document STATIC src/assets/xmb_document.cpp)
+target_include_directories(tdur_xmb_document PUBLIC include)
+tdur_compile_options(tdur_xmb_document)
+
+add_library(tdur_vehicle_sound STATIC src/audio/vehicle_sound.cpp)
+target_link_libraries(tdur_vehicle_sound PUBLIC tdur_xmb_document)
+tdur_compile_options(tdur_vehicle_sound)
+
+add_library(tdur_vehicle_sound_mixer STATIC src/audio/vehicle_sound_mixer.cpp)
+target_link_libraries(tdur_vehicle_sound_mixer PUBLIC tdur_vehicle_sound)
+tdur_compile_options(tdur_vehicle_sound_mixer)
+
+if(WIN32)
+    add_library(tdur_wasapi_output STATIC src/audio/wasapi_output.cpp)
+    target_include_directories(tdur_wasapi_output PUBLIC include)
+    target_link_libraries(tdur_wasapi_output PUBLIC ole32 avrt)
+    tdur_compile_options(tdur_wasapi_output)
+endif()
+
+add_executable(tdur_inspect_vehicle_sound
+    src/vehicle_sound_inspector_main.cpp)
+target_link_libraries(tdur_inspect_vehicle_sound PRIVATE
+    tdur_vehicle_sound_mixer tdur_wave_adpcm tdur_assets)
+tdur_compile_options(tdur_inspect_vehicle_sound)
+
 add_library(tdur_legacy_state_machine STATIC src/game/legacy_state_machine.cpp)
 target_include_directories(tdur_legacy_state_machine PUBLIC include)
 tdur_compile_options(tdur_legacy_state_machine)
@@ -461,6 +575,53 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_compile_definitions(tdur_sm2_cache PRIVATE
         WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     tdur_compile_options(tdur_sm2_cache)
+endif()
+
+# Shared D3D12 core of the D3D9 device on D3D12: allocation logic
+# and cache keys (any platform), D3D12 pieces (Windows), Win32 and x64.
+add_library(tdur_d3d12_core_logic STATIC
+    src/render/d3d12core/ring.cpp
+    src/render/d3d12core/pso_key.cpp)
+target_include_directories(tdur_d3d12_core_logic PUBLIC include)
+tdur_compile_options(tdur_d3d12_core_logic)
+
+if(WIN32)
+    add_library(tdur_d3d12_core STATIC src/render/d3d12core/d3d12_core.cpp)
+    target_link_libraries(tdur_d3d12_core PUBLIC tdur_d3d12_core_logic
+        d3d12 dxgi bcrypt)
+    target_compile_definitions(tdur_d3d12_core PUBLIC
+        WIN32_LEAN_AND_MEAN NOMINMAX)
+    tdur_compile_options(tdur_d3d12_core)
+
+    # Resources and uploads of the D3D9 device on D3D12: decision
+    # logic without GPU calls, then the D3D12 pieces; Win32 and x64.
+    add_library(tdur_d3d9res_logic STATIC
+        src/render/d3d9res/res_format.cpp
+        src/render/d3d9res/res_logic.cpp)
+    target_include_directories(tdur_d3d9res_logic PUBLIC include)
+    target_link_libraries(tdur_d3d9res_logic PUBLIC tdur_d3d12_core_logic)
+    target_compile_definitions(tdur_d3d9res_logic PUBLIC
+        WIN32_LEAN_AND_MEAN NOMINMAX)
+    tdur_compile_options(tdur_d3d9res_logic)
+
+    add_library(tdur_d3d9res STATIC src/render/d3d9res/resources.cpp)
+    target_link_libraries(tdur_d3d9res PUBLIC tdur_d3d9res_logic
+        tdur_d3d12_core)
+    tdur_compile_options(tdur_d3d9res)
+endif()
+
+# Our IDirect3D9 and IDirect3DDevice9 on the D3D12 core, Win32 and
+# x64: D3D9 state translation and the device; its resources come from the
+# layer and its 3D scene features (drawn StretchRect,
+# census, state blocks).
+if(WIN32)
+    add_library(tdur_d3d9dev STATIC
+        src/render/d3d9dev/d3d9_state.cpp
+        src/render/d3d9dev/d3d9_scene.cpp
+        src/render/d3d9dev/d3d9_device.cpp)
+    target_link_libraries(tdur_d3d9dev PUBLIC tdur_d3d12_core tdur_d3d9sm2
+        tdur_d3d9res d3dcompiler dxguid)
+    tdur_compile_options(tdur_d3d9dev)
 endif()
 
 include(CTest)
@@ -667,6 +828,12 @@ if(BUILD_TESTING)
         tdur_compile_options(sdl_gamepads_test)
         add_test(NAME sdl_gamepads_virtual COMMAND sdl_gamepads_test)
         set_tests_properties(sdl_gamepads_virtual PROPERTIES TIMEOUT 45)
+
+        add_executable(drive_commands_test tests/drive_commands_test.cpp)
+        target_link_libraries(drive_commands_test PRIVATE tdur_drive_commands)
+        tdur_compile_options(drive_commands_test)
+        add_test(NAME drive_commands_bindings COMMAND drive_commands_test)
+        set_tests_properties(drive_commands_bindings PROPERTIES TIMEOUT 20)
     endif()
 
     add_executable(bank_archive_test tests/bank_archive_test.cpp)
@@ -712,6 +879,61 @@ if(BUILD_TESTING)
     target_link_libraries(scene_mesh_test PRIVATE tdur_assets)
     tdur_compile_options(scene_mesh_test)
     add_test(NAME pc_scene_mesh_assembly COMMAND scene_mesh_test)
+
+    add_executable(terrain_heightmap_test tests/terrain_heightmap_test.cpp)
+    target_link_libraries(terrain_heightmap_test PRIVATE
+        tdur_terrain_heightmap tdur_assets)
+    tdur_compile_options(terrain_heightmap_test)
+    add_test(NAME pc_terrain_heightmap COMMAND terrain_heightmap_test)
+
+    add_executable(world_spots_test tests/world_spots_test.cpp)
+    target_link_libraries(world_spots_test PRIVATE tdur_world_spots tdur_assets)
+    tdur_compile_options(world_spots_test)
+    add_test(NAME pc_world_spots COMMAND world_spots_test)
+
+    add_executable(world_zone_test tests/world_zone_test.cpp)
+    target_link_libraries(world_zone_test PRIVATE tdur_world_zone)
+    tdur_compile_options(world_zone_test)
+    add_test(NAME world_zone_assembly COMMAND world_zone_test)
+
+    add_executable(terrain_field_test tests/terrain_field_test.cpp)
+    target_link_libraries(terrain_field_test PRIVATE tdur_terrain_field tdur_assets)
+    tdur_compile_options(terrain_field_test)
+    add_test(NAME terrain_field_ground COMMAND terrain_field_test)
+    set_tests_properties(terrain_field_ground PROPERTIES TIMEOUT 20)
+
+    add_executable(road_network_ia_test tests/road_network_ia_test.cpp)
+    target_link_libraries(road_network_ia_test PRIVATE
+        tdur_road_network_ia tdur_assets)
+    tdur_compile_options(road_network_ia_test)
+    add_test(NAME pc_road_network_ia COMMAND road_network_ia_test)
+
+    add_executable(traffic_config_test tests/traffic_config_test.cpp)
+    target_link_libraries(traffic_config_test PRIVATE tdur_traffic_config)
+    tdur_compile_options(traffic_config_test)
+    add_test(NAME pc_traffic_config COMMAND traffic_config_test)
+
+    add_executable(traffic_lanes_test tests/traffic_lanes_test.cpp)
+    target_link_libraries(traffic_lanes_test PRIVATE tdur_traffic_lanes)
+    tdur_compile_options(traffic_lanes_test)
+    add_test(NAME traffic_lane_graph COMMAND traffic_lanes_test)
+
+    add_executable(traffic_flow_test tests/traffic_flow_test.cpp)
+    target_link_libraries(traffic_flow_test PRIVATE tdur_traffic_flow)
+    tdur_compile_options(traffic_flow_test)
+    add_test(NAME traffic_flow_policy COMMAND traffic_flow_test)
+    set_tests_properties(traffic_flow_policy PROPERTIES TIMEOUT 120)
+
+    add_executable(material_2dm_layer_list_test
+        tests/material_2dm_layer_list_test.cpp)
+    target_link_libraries(material_2dm_layer_list_test PRIVATE tdur_assets)
+    tdur_compile_options(material_2dm_layer_list_test)
+    add_test(NAME pc_2dm_layer_list COMMAND material_2dm_layer_list_test)
+
+    add_executable(scene_3dd_flat_test tests/scene_3dd_flat_test.cpp)
+    target_link_libraries(scene_3dd_flat_test PRIVATE tdur_assets)
+    tdur_compile_options(scene_3dd_flat_test)
+    add_test(NAME pc_3dd_root_instances COMMAND scene_3dd_flat_test)
 
     add_executable(database_asset_test tests/database_test.cpp)
     target_link_libraries(database_asset_test PRIVATE tdur_assets)
@@ -1141,6 +1363,91 @@ if(BUILD_TESTING)
     tdur_compile_options(fixed_step_test)
     add_test(NAME fixed_step_simulation_calendar COMMAND fixed_step_test)
 
+    add_executable(fixed_step_pump_test tests/fixed_step_pump_test.cpp)
+    target_link_libraries(fixed_step_pump_test PRIVATE tdur_fixed_step_pump)
+    tdur_compile_options(fixed_step_pump_test)
+    add_test(NAME fixed_step_pump_service COMMAND fixed_step_pump_test)
+    set_tests_properties(fixed_step_pump_service PROPERTIES TIMEOUT 60)
+
+    add_executable(chase_camera_test tests/chase_camera_test.cpp)
+    target_link_libraries(chase_camera_test PRIVATE tdur_chase_camera)
+    tdur_compile_options(chase_camera_test)
+    add_test(NAME chase_camera_policy COMMAND chase_camera_test)
+    set_tests_properties(chase_camera_policy PROPERTIES TIMEOUT 20)
+
+    add_executable(drive_vehicle_test tests/drive_vehicle_test.cpp)
+    target_link_libraries(drive_vehicle_test PRIVATE tdur_drive_vehicle)
+    tdur_compile_options(drive_vehicle_test)
+    add_test(NAME drive_vehicle_inspection_model COMMAND drive_vehicle_test)
+    set_tests_properties(drive_vehicle_inspection_model PROPERTIES TIMEOUT 60)
+
+    add_executable(car_physics_test tests/car_physics_test.cpp)
+    target_link_libraries(car_physics_test PRIVATE tdur_car_physics)
+    tdur_compile_options(car_physics_test)
+    add_test(NAME car_physics_data_reader COMMAND car_physics_test)
+
+    add_executable(car_physics_catalog_test tests/car_physics_catalog_test.cpp)
+    target_link_libraries(car_physics_catalog_test PRIVATE
+        tdur_car_physics_catalog)
+    tdur_compile_options(car_physics_catalog_test)
+    add_test(NAME car_physics_catalog COMMAND car_physics_catalog_test)
+
+    add_executable(car_tuning_test tests/car_tuning_test.cpp)
+    target_link_libraries(car_tuning_test PRIVATE tdur_car_tuning)
+    tdur_compile_options(car_tuning_test)
+    add_test(NAME car_tuning_mapping COMMAND car_tuning_test)
+    set_tests_properties(car_tuning_mapping PROPERTIES TIMEOUT 60)
+
+    add_executable(vehicle_bench_test tests/vehicle_bench_test.cpp)
+    target_link_libraries(vehicle_bench_test PRIVATE tdur_vehicle_bench)
+    tdur_compile_options(vehicle_bench_test)
+    add_test(NAME vehicle_bench_straight_line COMMAND vehicle_bench_test)
+    set_tests_properties(vehicle_bench_straight_line PROPERTIES TIMEOUT 120)
+
+    add_executable(wave_adpcm_test tests/wave_adpcm_test.cpp)
+    target_link_libraries(wave_adpcm_test PRIVATE tdur_wave_adpcm tdur_assets)
+    tdur_compile_options(wave_adpcm_test)
+    add_test(NAME wave_adpcm_decoding COMMAND wave_adpcm_test)
+    set_tests_properties(wave_adpcm_decoding PROPERTIES TIMEOUT 30)
+
+    add_executable(xmb_document_test tests/xmb_document_test.cpp)
+    target_link_libraries(xmb_document_test PRIVATE tdur_xmb_document
+        tdur_assets)
+    tdur_compile_options(xmb_document_test)
+    add_test(NAME xmb_document_reader COMMAND xmb_document_test)
+    set_tests_properties(xmb_document_reader PROPERTIES TIMEOUT 30)
+
+    add_executable(vehicle_sound_test tests/vehicle_sound_test.cpp)
+    target_link_libraries(vehicle_sound_test PRIVATE tdur_vehicle_sound
+        tdur_assets)
+    tdur_compile_options(vehicle_sound_test)
+    add_test(NAME vehicle_sound_7d2e20 COMMAND vehicle_sound_test)
+    set_tests_properties(vehicle_sound_7d2e20 PROPERTIES TIMEOUT 30)
+
+    add_executable(vehicle_sound_mixer_test tests/vehicle_sound_mixer_test.cpp)
+    target_link_libraries(vehicle_sound_mixer_test PRIVATE
+        tdur_vehicle_sound_mixer)
+    tdur_compile_options(vehicle_sound_mixer_test)
+    add_test(NAME vehicle_sound_mixer_policy COMMAND vehicle_sound_mixer_test)
+    set_tests_properties(vehicle_sound_mixer_policy PROPERTIES TIMEOUT 60)
+
+    if(WIN32)
+        # Plays silence on the default render endpoint; 77 = no endpoint.
+        add_executable(wasapi_output_test tests/wasapi_output_test.cpp)
+        target_link_libraries(wasapi_output_test PRIVATE tdur_wasapi_output)
+        tdur_compile_options(wasapi_output_test)
+        add_test(NAME wasapi_output_device COMMAND wasapi_output_test)
+        set_tests_properties(wasapi_output_device PROPERTIES
+            TIMEOUT 30 SKIP_RETURN_CODE 77)
+    endif()
+
+    add_executable(native_drive_loop_test tests/native_drive_loop_test.cpp)
+    target_link_libraries(native_drive_loop_test PRIVATE tdur_fixed_step_pump
+        tdur_chase_camera tdur_drive_vehicle tdur_terrain_field)
+    tdur_compile_options(native_drive_loop_test)
+    add_test(NAME native_drive_loop_frame_rates COMMAND native_drive_loop_test)
+    set_tests_properties(native_drive_loop_frame_rates PROPERTIES TIMEOUT 120)
+
     add_executable(legacy_state_machine_test tests/legacy_state_machine_test.cpp)
     target_link_libraries(legacy_state_machine_test PRIVATE tdur_legacy_state_machine)
     tdur_compile_options(legacy_state_machine_test)
@@ -1210,8 +1517,92 @@ if(BUILD_TESTING)
             TIMEOUT 60 SKIP_RETURN_CODE 77)
     endif()
 
+    add_executable(d3d12core_logic_test tests/d3d12core_logic_test.cpp)
+    target_link_libraries(d3d12core_logic_test PRIVATE tdur_d3d12_core_logic)
+    tdur_compile_options(d3d12core_logic_test)
+    add_test(NAME d3d12_core_logic COMMAND d3d12core_logic_test)
+    set_tests_properties(d3d12_core_logic PROPERTIES TIMEOUT 60)
+
+    # GPU trial of the core: WARP always (software adapter, no game), the
+    # hardware adapter only on request, as the presets build no GPU device
+    # test. In x64 it also runs SM2 translations compiled by the local DXC.
+    if(WIN32)
+        add_executable(d3d12core_gpu_test tests/d3d12core_gpu_test.cpp)
+        target_link_libraries(d3d12core_gpu_test PRIVATE tdur_d3d12_core
+            d3dcompiler user32)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            target_link_libraries(d3d12core_gpu_test PRIVATE tdur_d3d9sm2_dxc)
+            target_compile_definitions(d3d12core_gpu_test PRIVATE
+                TDUR_D3D12CORE_DXC=1)
+        endif()
+        tdur_compile_options(d3d12core_gpu_test)
+        add_test(NAME d3d12_core_warp COMMAND d3d12core_gpu_test --warp --debug)
+        set_tests_properties(d3d12_core_warp PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+        option(TDUR_D3D12_CORE_HARDWARE_TEST
+            "Register the D3D12 core trial on the hardware adapter" OFF)
+        if(TDUR_D3D12_CORE_HARDWARE_TEST)
+            add_test(NAME d3d12_core_hardware
+                COMMAND d3d12core_gpu_test --hardware --debug)
+            set_tests_properties(d3d12_core_hardware PROPERTIES TIMEOUT 120
+                RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+        endif()
+    endif()
+
+    # Our D3D9 device: state logic, then the WARP trial against
+    # D3D9On12 on the same adapter (in x64 the programs are compiled by the
+    # local DXC; in Win32 they come from a cache written by the x64 trial).
+    if(WIN32)
+        add_executable(d3d9dev_logic_test tests/d3d9dev_logic_test.cpp)
+        target_link_libraries(d3d9dev_logic_test PRIVATE tdur_d3d9dev)
+        tdur_compile_options(d3d9dev_logic_test)
+        add_test(NAME d3d9_dev_logic COMMAND d3d9dev_logic_test)
+        set_tests_properties(d3d9_dev_logic PROPERTIES TIMEOUT 60)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/d3d9dev_gpu_test.cpp")
+            add_executable(d3d9dev_gpu_test tests/d3d9dev_gpu_test.cpp)
+            target_link_libraries(d3d9dev_gpu_test PRIVATE tdur_d3d9dev user32)
+            if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+                target_link_libraries(d3d9dev_gpu_test PRIVATE tdur_d3d9sm2_dxc)
+                target_compile_definitions(d3d9dev_gpu_test PRIVATE
+                    TDUR_D3D9DEV_DXC=1)
+            endif()
+            tdur_compile_options(d3d9dev_gpu_test)
+            add_test(NAME d3d9_dev_warp COMMAND d3d9dev_gpu_test --warp)
+            set_tests_properties(d3d9_dev_warp PROPERTIES TIMEOUT 300
+                RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+        endif()
+    endif()
+
+    # Resources of the D3D9 device on D3D12: logic without GPU,
+    # then the trial on WARP always and on the hardware adapter on request.
+    if(WIN32)
+        add_executable(d3d9res_logic_test tests/d3d9res_logic_test.cpp)
+        target_link_libraries(d3d9res_logic_test PRIVATE tdur_d3d9res_logic)
+        tdur_compile_options(d3d9res_logic_test)
+        add_test(NAME d3d9_res_logic COMMAND d3d9res_logic_test)
+        set_tests_properties(d3d9_res_logic PROPERTIES TIMEOUT 60)
+
+        add_executable(d3d9res_gpu_test tests/d3d9res_gpu_test.cpp)
+        target_link_libraries(d3d9res_gpu_test PRIVATE tdur_d3d9res
+            d3dcompiler)
+        tdur_compile_options(d3d9res_gpu_test)
+        add_test(NAME d3d9_res_warp COMMAND d3d9res_gpu_test --warp --debug)
+        set_tests_properties(d3d9_res_warp PROPERTIES TIMEOUT 300
+            RUN_SERIAL TRUE)
+        option(TDUR_D3D9RES_HARDWARE_TEST
+            "Register the D3D9 resource trial on the hardware adapter" OFF)
+        if(TDUR_D3D9RES_HARDWARE_TEST)
+            add_test(NAME d3d9_res_hardware
+                COMMAND d3d9res_gpu_test --hardware --debug)
+            set_tests_properties(d3d9_res_hardware PROPERTIES TIMEOUT 300
+                RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+        endif()
+    endif()
+
     option(TDUR_BUILD_D3D12_DEVICE_TESTS "Build the independent native D3D12 device tests" ON)
     if(WIN32 AND TDUR_BUILD_D3D12_DEVICE_TESTS)
         add_subdirectory(tests/render)
     endif()
 endif()
+
+# Native driving HUD of the x64 client.
+include(cmake/native_hud.cmake)

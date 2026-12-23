@@ -84,6 +84,18 @@ struct MeshDraw {
     MeshSampler sampler{};
 };
 
+// Optional pass recorded after the scene draws of a present or readback,
+// into the same RGBA8 UNORM target with the scene's D32 depth view still
+// bound. The overlay sets its own root signature, heaps, pipeline
+// and viewport, and retains its own objects on the NativeDevice. It must not
+// submit, wait or call back into the viewer.
+class MeshOverlay {
+  public:
+    virtual ~MeshOverlay() = default;
+    virtual void record(ID3D12GraphicsCommandList* commands, uint32_t width,
+                        uint32_t height) = 0;
+};
+
 // Authored inspection pipeline, not the original game's renderer. Positions
 // stay in the caller's local axes; the caller provides an explicit row-major
 // row-vector transform. NativeDevice must outlive the viewer. APIs have one
@@ -118,6 +130,8 @@ class MeshViewer {
     void prepare_sampler_layout(std::span<const MeshDraw> draws);
     [[nodiscard]] MeshSamplerCacheMetrics
     sampler_cache_metrics() const noexcept;
+    // Borrowed; nullptr removes it. Without an overlay nothing changes.
+    void set_overlay(MeshOverlay* overlay) noexcept;
     [[nodiscard]] MeshReadback
     render_readback(uint32_t width, uint32_t height,
                     std::span<const float, 16> transform,

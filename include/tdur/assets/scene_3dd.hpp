@@ -103,6 +103,8 @@ class Scene3DD {
   public:
     // Strict observed PC v2 chunk layout. All output is owned. References
     // must target declared records/entries and appear in the REAL table.
+    // Also accepts the observed root-instance form without HIEA (rim banks):
+    // each INS. is then a root node keyed by its INSA HASH entry.
     [[nodiscard]] static std::expected<Scene3DD, Scene3DDError>
     parse(std::span<const std::byte> bytes, Scene3DDLimits limits = {});
 

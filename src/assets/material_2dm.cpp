@@ -231,6 +231,9 @@ Material2DM::parse(Bytes bytes, Material2DMLimits limits) {
                      roots[1].offset);
         for (const auto& chunk : parameters) {
             reader.leaf(chunk, "PAR.");
+            // Type-1 terrain form: 0x90 bytes, a LAY list at +70.
+            const bool layer_list_form =
+                chunk.size == 0x90 && reader.u32(chunk.offset + 0x10) == 1;
             switch (chunk.size) {
             case 0x60:
             case 0x80:
@@ -240,16 +243,51 @@ Material2DM::parse(Bytes bytes, Material2DMLimits limits) {
             case 0x1a0:
                 break;
             default:
-                fail(Material2DMErrorCode::unsupported_layout, chunk.offset,
-                     "PAR size is outside the observed supported subset");
+                if (!layer_list_form)
+                    fail(Material2DMErrorCode::unsupported_layout, chunk.offset,
+                         "PAR size is outside the observed supported subset");
             }
             const auto field = chunk.offset + 0x54;
             const auto layer = resolve(layer_indexes, reference(field), field);
+            std::vector<std::size_t> layer_list;
+            if (layer_list_form) {
+                // Observed: +60..+6F zero, then up to eight LAY references.
+                constexpr std::uint32_t capacity = (0x90 - 0x70) / 4;
+                const auto count = reader.u32(chunk.offset + 0x14);
+                if (layer || count == 0 || count > capacity)
+                    fail(Material2DMErrorCode::unsupported_layout,
+                         chunk.offset + 0x14,
+                         "Type-1 PAR layer list is not the observed form");
+                for (std::uint32_t i = 0; i < 4; ++i)
+                    if (reader.u32(chunk.offset + 0x60 + i * 4) != 0)
+                        fail(Material2DMErrorCode::unsupported_layout,
+                             chunk.offset + 0x60 + i * 4,
+                             "Type-1 PAR has data before its layer list");
+                for (std::uint32_t i = 0; i < capacity; ++i) {
+                    const auto slot = chunk.offset + 0x70 + i * 4;
+                    if (i >= count) {
+                        if (reader.u32(slot) != 0)
+                            fail(Material2DMErrorCode::unsupported_layout, slot,
+                                 "Type-1 PAR has data after its layer list");
+                        continue;
+                    }
+                    const auto listed =
+                        resolve(layer_indexes, reference(slot), slot);
+                    if (!listed)
+                        fail(Material2DMErrorCode::invalid_reference, slot,
+                             "Type-1 PAR lists a null layer");
+                    layer_list.push_back(*listed);
+                }
+                reader.claim(layer_list.size(), sizeof(std::size_t),
+                             chunk.offset);
+            }
             const auto payload = reader.payload(chunk);
             reader.claim(payload.size(), 1, chunk.offset);
             parameter_indexes.emplace(chunk.offset, result.parameters_.size());
-            result.parameters_.push_back(
-                {chunk.offset, layer, {payload.begin(), payload.end()}});
+            result.parameters_.push_back({chunk.offset,
+                                          layer,
+                                          {payload.begin(), payload.end()},
+                                          std::move(layer_list)});
         }
         std::map<std::uint32_t, const Chunk*> material_records;
         for (const auto& chunk : std::span(material_children).subspan(1)) {

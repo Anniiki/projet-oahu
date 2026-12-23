@@ -307,20 +307,25 @@ std::expected<Scene3DD, Scene3DDError> Scene3DD::parse(Bytes bytes,
         const auto roots = reader.children(16, reader.size());
         constexpr std::string_view tags[] = {"MBNA", "OBJA", "INSA", "HIEA",
                                              "REAL"};
-        if (roots.size() != std::size(tags)) {
+        // Root-instance form (e.g. Vehicules/Rim banks): no HIEA,
+        // every INS. is its own root node.
+        const bool flat = roots.size() == std::size(tags) - 1;
+        if (roots.size() != std::size(tags) && !flat) {
             fail(Scene3DDErrorCode::unsupported_layout, 16,
                  "Unsupported v2 scene root layout");
         }
         for (std::size_t i = 0; i < roots.size(); ++i) {
-            if (!roots[i].is(tags[i])) {
+            const auto& expected = tags[flat && i == 3 ? 4 : i];
+            if (!roots[i].is(expected)) {
                 fail(Scene3DDErrorCode::unsupported_layout, roots[i].offset,
                      "Unexpected scene root container");
             }
         }
-        reader.leaf(roots[4], "REAL");
+        const auto& real = roots.back();
+        reader.leaf(real, "REAL");
         std::set<std::uint32_t> relocations;
         bool padding = false;
-        for (std::size_t i = roots[4].offset + 16; i < roots[4].end(); i += 4) {
+        for (std::size_t i = real.offset + 16; i < real.end(); i += 4) {
             const auto field = reader.u32(i);
             if (!field) {
                 padding = true;
@@ -400,45 +405,12 @@ std::expected<Scene3DD, Scene3DDError> Scene3DD::parse(Bytes bytes,
             reference(item.entry + 8);
             instances.emplace(item.target, item);
         }
-        const auto hierarchyChildren = reader.children(roots[3]);
-        const auto hierarchyHashes =
-            hash(reader, hierarchyChildren, "HIE.", limits.max_nodes);
-        const auto hierarchyRecords = index(hierarchyChildren);
-        if (hierarchyHashes.size() != instances.size()) {
-            fail(Scene3DDErrorCode::unsupported_layout, roots[3].offset,
-                 "Hierarchy/instance counts differ");
-        }
-        std::map<std::uint32_t, std::size_t> nodeOffsets;
-        for (std::size_t i = 0; i < hierarchyHashes.size(); ++i) {
-            nodeOffsets.emplace(hierarchyHashes[i].target, i);
-        }
-        std::set<std::uint32_t> usedInstances;
-        reader.claim(hierarchyHashes.size(), sizeof(Scene3DDNode),
-                     roots[3].offset);
         std::size_t objectReferences = 0;
-        for (const auto& item : hierarchyHashes) {
-            reference(item.entry + 8);
-            reader.leaf(*hierarchyRecords.at(item.target), "HIE.", 0x20);
-            const auto instance = reference(item.target + 0x14);
-            const auto found = instances.find(instance);
-            if (found == instances.end() ||
-                !usedInstances.insert(instance).second) {
-                fail(Scene3DDErrorCode::invalid_reference, item.target + 0x14,
-                     "HIE does not reference a unique INS");
-            }
+        // Shared INS. body of both root forms.
+        const auto read_instance = [&](Scene3DDNode& node,
+                                       std::uint32_t instance) {
             reader.leaf(*instanceRecords.at(instance), "INS.", 0xb0);
-            Scene3DDNode node{};
-            node.key = item.key;
-            node.instance_key = found->second.key;
-            node.hierarchy_offset = item.target;
             node.instance_offset = instance;
-            node.hierarchy_word = reader.u32(item.target + 0x18);
-            node.hierarchy_opaque_word = reader.u32(item.target + 0x10);
-            const auto parent = reference(item.target + 0x1c);
-            if (parent) {
-                node.parent_index =
-                    lookup(nodeOffsets, parent, item.target + 0x1c);
-            }
             for (std::size_t i = 0; i < 16; ++i) {
                 node.stored_transform[i] =
                     reader.number(instance + 0x10 + i * 4);
@@ -490,6 +462,59 @@ std::expected<Scene3DD, Scene3DDError> Scene3DD::parse(Bytes bytes,
             }
             if (!node.object_entries.empty())
                 node.object_index = node.object_entries[0].object_index;
+        };
+        if (flat) {
+            // No hierarchy record: node key = INS HASH key, no parent, and a
+            // zero descendant word, in INSA HASH order.
+            reader.claim(instanceHashes.size(), sizeof(Scene3DDNode),
+                         roots[2].offset);
+            for (const auto& item : instanceHashes) {
+                Scene3DDNode node{};
+                node.key = item.key;
+                node.instance_key = item.key;
+                read_instance(node, item.target);
+                result.nodes_.push_back(std::move(node));
+            }
+            compose(result.nodes_, limits);
+            return result;
+        }
+        const auto hierarchyChildren = reader.children(roots[3]);
+        const auto hierarchyHashes =
+            hash(reader, hierarchyChildren, "HIE.", limits.max_nodes);
+        const auto hierarchyRecords = index(hierarchyChildren);
+        if (hierarchyHashes.size() != instances.size()) {
+            fail(Scene3DDErrorCode::unsupported_layout, roots[3].offset,
+                 "Hierarchy/instance counts differ");
+        }
+        std::map<std::uint32_t, std::size_t> nodeOffsets;
+        for (std::size_t i = 0; i < hierarchyHashes.size(); ++i) {
+            nodeOffsets.emplace(hierarchyHashes[i].target, i);
+        }
+        std::set<std::uint32_t> usedInstances;
+        reader.claim(hierarchyHashes.size(), sizeof(Scene3DDNode),
+                     roots[3].offset);
+        for (const auto& item : hierarchyHashes) {
+            reference(item.entry + 8);
+            reader.leaf(*hierarchyRecords.at(item.target), "HIE.", 0x20);
+            const auto instance = reference(item.target + 0x14);
+            const auto found = instances.find(instance);
+            if (found == instances.end() ||
+                !usedInstances.insert(instance).second) {
+                fail(Scene3DDErrorCode::invalid_reference, item.target + 0x14,
+                     "HIE does not reference a unique INS");
+            }
+            Scene3DDNode node{};
+            node.key = item.key;
+            node.instance_key = found->second.key;
+            node.hierarchy_offset = item.target;
+            node.hierarchy_word = reader.u32(item.target + 0x18);
+            node.hierarchy_opaque_word = reader.u32(item.target + 0x10);
+            const auto parent = reference(item.target + 0x1c);
+            if (parent) {
+                node.parent_index =
+                    lookup(nodeOffsets, parent, item.target + 0x1c);
+            }
+            read_instance(node, instance);
             result.nodes_.push_back(std::move(node));
         }
         compose(result.nodes_, limits);

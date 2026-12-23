@@ -119,6 +119,10 @@ add_executable(tdur_physics_context_test
     tests/physics_context_test.cpp src/retail_physics_context.cpp)
 target_include_directories(tdur_physics_context_test PRIVATE include)
 target_link_libraries(tdur_physics_context_test PRIVATE tdur_detours)
+# Fixed base above the lowest x86 Detours trampoline bound: a randomized
+# low load address makes the owned-detour check fail.
+target_link_options(tdur_physics_context_test PRIVATE
+    /DYNAMICBASE:NO /BASE:0x10000000)
 target_compile_definitions(tdur_physics_context_test PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX TDUR_SOURCE_OWNED_PHYSICS_CONTEXT_GATE)
 target_compile_options(tdur_physics_context_test PRIVATE
@@ -312,3 +316,31 @@ foreach(case enabled invalid missing-display missing-installation host-log sourc
             --frametime ${case})
     set_tests_properties(observation_frametime_${case} PROPERTIES TIMEOUT 35 RUN_SERIAL TRUE)
 endforeach()
+
+# Shared D3D12 core of the D3D9 device on D3D12, built here in Win32
+# because the mod will load it in the game process; not linked into the DLL
+# yet. Its logic test and its WARP trial run in this 32-bit build too.
+add_library(tdur_d3d12_core STATIC ../src/render/d3d12core/ring.cpp
+    ../src/render/d3d12core/pso_key.cpp ../src/render/d3d12core/d3d12_core.cpp)
+target_include_directories(tdur_d3d12_core PUBLIC ../include)
+target_compile_definitions(tdur_d3d12_core PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(tdur_d3d12_core PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+target_link_libraries(tdur_d3d12_core PUBLIC d3d12 dxgi bcrypt)
+
+add_executable(tdur_d3d12_core_logic_test ../tests/d3d12core_logic_test.cpp)
+target_link_libraries(tdur_d3d12_core_logic_test PRIVATE tdur_d3d12_core)
+target_compile_options(tdur_d3d12_core_logic_test PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+add_test(NAME d3d12_core_logic_win32 COMMAND tdur_d3d12_core_logic_test)
+set_tests_properties(d3d12_core_logic_win32 PROPERTIES TIMEOUT 60)
+
+add_executable(tdur_d3d12_core_gpu_test ../tests/d3d12core_gpu_test.cpp)
+target_link_libraries(tdur_d3d12_core_gpu_test PRIVATE tdur_d3d12_core
+    d3dcompiler user32)
+target_compile_options(tdur_d3d12_core_gpu_test PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+add_test(NAME d3d12_core_warp_win32
+    COMMAND tdur_d3d12_core_gpu_test --warp --debug)
+set_tests_properties(d3d12_core_warp_win32 PROPERTIES TIMEOUT 180
+    RUN_SERIAL TRUE)

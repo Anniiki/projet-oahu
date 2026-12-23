@@ -13,7 +13,7 @@
 // test (pixel) on.
 //
 // Usage: tdur_sm2_cache --game <exe> --cache <directory> [--dxc <directory>]
-//                       [--jobs <n>] [--no-compile]
+//                       [--jobs <n>] [--shadows] [--no-compile]
 // Exit codes: 0 every distinct program translated, compiled in both variants
 // and written, 1 at least one refusal, compilation or write failure, 2 usage
 // or environment error.
@@ -157,7 +157,7 @@ std::string json_escape(const std::string& text) {
 
 int usage() {
     std::cerr << "usage: tdur_sm2_cache --game <exe> --cache <directory> "
-                 "[--dxc <directory>] [--jobs <n>] [--no-compile]\n";
+           "[--dxc <directory>] [--jobs <n>] [--shadows] [--no-compile]\n";
     return 2;
 }
 
@@ -168,6 +168,7 @@ int wmain(int argc, wchar_t** argv) {
     fs::path cache;
     std::optional<fs::path> dxc_dir;
     unsigned int jobs = 4;
+    bool shadows = false;
     bool compile = true;
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
@@ -184,6 +185,8 @@ int wmain(int argc, wchar_t** argv) {
             } catch (const std::exception&) {
                 return usage();
             }
+        } else if (a == L"--shadows") {
+            shadows = true;
         } else if (a == L"--no-compile") {
             compile = false;
         } else {
@@ -370,6 +373,11 @@ int wmain(int argc, wchar_t** argv) {
         cache / std::format("sm2-t{}", sm2::kTranslatorVersion);
     std::error_code error;
     fs::create_directories(out_dir, error);
+    const auto marker = out_dir / "drive-v1.ready";
+    if (!error && fs::exists(marker, error)) {
+        std::cerr << "Use a new empty cache directory for a drive cache.\n";
+        return 2;
+    }
     if (error) {
         std::cerr << "cannot create the cache directory\n";
         return 2;
@@ -433,6 +441,15 @@ int wmain(int argc, wchar_t** argv) {
             return 2;
         }
         dxc = std::move(*loaded);
+        if (shadows) {
+            auto sprite = dxc->compile(sm2::kPointSprite, "gs_6_0");
+            if (!sprite || !sm2::dxil_container_signed(*sprite) ||
+                !write_file(out_dir / "sprite1.gs.dxil", sprite->data(),
+                            sprite->size())) {
+                std::cerr << "point sprite cache failure\n";
+                return 1;
+            }
+        }
         std::vector<Unique*> work;
         for (auto& [sha, u] : unique) {
             if (u.translation) {
@@ -471,6 +488,37 @@ int wmain(int argc, wchar_t** argv) {
                     u.variant_compiled = true;
                 } else {
                     u.variant_error = other.error();
+                }
+                // Compile the single-depth-sampler variants outside the
+                // rendering loop. The other samplers remain ordinary.
+                if (shadows && !vertex) {
+                    for (unsigned slot = 0; slot < 16; ++slot) {
+                        const auto mask = 1U << slot;
+                        if (!(u.translation->sampler_mask & mask) ||
+                            u.translation->sampler_types[slot] != 2)
+                            continue;
+                        for (bool alpha : {false, true}) {
+                            const std::pair<std::string, std::string> flags[] =
+                                {{"D3D9_SHADOW_SAMPLERS", std::to_string(mask)},
+                                 {"D3D9_ALPHA_TEST", alpha ? "1" : "0"}};
+                            const auto file = keys[i] + ".shadow" +
+                                              std::to_string(mask) +
+                                              (alpha ? ".alpha.dxil" : ".dxil");
+                            auto result =
+                                dxc->compile(u.translation->hlsl,
+                                             u.translation->target, flags);
+                            if (!result ||
+                                !sm2::dxil_container_signed(*result)) {
+                                u.variant_error = file;
+                                u.variant_compiled = false;
+                                continue;
+                            }
+                            std::lock_guard save(io);
+                            if (!write_file(out_dir / file, result->data(),
+                                            result->size()))
+                                u.write_error = file;
+                        }
+                    }
                 }
                 std::lock_guard lock(io);
                 const auto name = keys[i] + ".dxil";
@@ -658,5 +706,7 @@ int wmain(int argc, wchar_t** argv) {
                           (!compile || (total.compiled == total.distinct &&
                                         total.variants == total.distinct)) &&
                           total.write_failures == 0 && reports_written;
+    if (complete && compile && shadows && !write_file(marker, "A5c-v1", 6))
+        return 1;
     return complete ? 0 : 1;
 }

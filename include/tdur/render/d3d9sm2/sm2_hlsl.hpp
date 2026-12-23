@@ -28,13 +28,37 @@
 
 namespace tdur::render::d3d9sm2 {
 
+// SM2 point sprites expand after the vertex program, in screen space.
+// b2.xy is the signed half-pixel correction, b2.z the clamped point size.
+inline constexpr char kPointSprite[] = R"(
+cbuffer parameters : register(b2){float4 pixel;}
+struct V{
+ float4 pos:SV_Position;
+ float4 c0:COLOR0;
+ float4 c1:COLOR1;
+ float4 tex[8]:TEXCOORD0;
+ float fog:FOG;
+};
+[maxvertexcount(4)]
+void main(point V input[1],inout TriangleStream<V> output){
+ [unroll]for(uint i=0;i<4;i++){
+    V p=input[0];
+    float2 uv=float2(i&1,i>>1);
+    p.pos.xy+=(uv*2-1)*pixel.xy*pixel.z*p.pos.w;
+    p.tex[0]=float4(uv,0,1);
+    output.Append(p);
+ }
+}
+)";
+
 // Bumped whenever the generated text changes; part of every cache path.
 inline constexpr std::uint32_t kTranslatorVersion = 2;
 
 // Root constant buffer b2. Layout mirrored by the generated cbuffer.
 struct FixedState {
-    // xy: clip-space offset per unit of w, (-1 / width, 1 / height) of the
-    // viewport for the D3D9 half-pixel rule; zw unused.
+    // xy: clip-space offset per unit of w, (+1 / width, -1 / height) of the
+    // viewport for the D3D9 half-pixel rule (measured in the shared core,
+    // d3d9_half_pixel_offset of the D3D12 core); zw unused.
     std::array<float, 4> half_pixel{};
     // D3D9 user clip planes, in clip space as with any vertex program.
     std::array<std::array<float, 4>, 6> clip_planes{};

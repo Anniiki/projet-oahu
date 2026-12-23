@@ -40,6 +40,15 @@ reconstructed. The [program-selection evidence](evidence/retail_shader_selection
 and [key calculation](evidence/resource_hash.md) establish part of the input
 to the future variant system, without identifying every shader.
 
+The [native trial client](evidence/native_zone_client.md) assembles a first
+zone of the world: sectors placed by the reconstructed routine `705190`
+([placement](evidence/world_zone.md)), [terrain](evidence/terrain_heightmap.md)
+textured with its color map, the road network, and the Audi TT with its
+rims, centered on a [spot of the level](evidence/world_spots.md). It draws
+in direct D3D12 in a free-camera window and measures its frame times. LOD,
+texture stage selection, lighting and camera remain inspection policies there;
+placed objects, vegetation, sky and original programs are missing.
+
 ## Verifiable steps
 
 1. Manage multiple objects and transformations per frame, then connect

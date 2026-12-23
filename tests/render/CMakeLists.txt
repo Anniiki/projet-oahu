@@ -37,6 +37,8 @@ set_tests_properties(native_submission_lifecycle PROPERTIES TIMEOUT 20)
 
 include(texture_viewer.cmake)
 include(mesh_viewer.cmake)
+include(hud_overlay.cmake)
+include(world_viewer.cmake)
 
 add_executable(tdur_d3d12_async_present_test d3d12_async_present_test.cpp)
 target_compile_options(tdur_d3d12_async_present_test PRIVATE

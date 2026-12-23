@@ -214,6 +214,7 @@ struct MeshViewer::Impl {
     std::shared_ptr<MeshSamplerHeapFactory> samplerHeapFactory;
     MeshSamplerCacheMetrics samplerMetrics;
     bool hasSamplerLayout{}, preparingSamplerLayout{};
+    MeshOverlay* overlay{};
 
     Impl(NativeDevice& owner, std::shared_ptr<MeshSamplerHeapFactory> factory)
         : native(owner), samplerHeapFactory(std::move(factory)) {
@@ -569,6 +570,9 @@ float4 main(float4 position : SV_Position, float4 color : COLOR0, float3 local :
                                            draw.first_index, 0, 0);
             ++ordinal;
         }
+        if (overlay) {
+            overlay->record(commands, width, height);
+        }
     }
 
     uint64_t submitPresent(std::span<const MeshDraw> draws, bool lighting) {
@@ -859,6 +863,10 @@ void MeshViewer::upload_textures(std::span<const MeshTexture> sources) {
 void MeshViewer::prepare_sampler_layout(std::span<const MeshDraw> draws) {
     impl_->requireReady(draws);
     (void)impl_->prepareSamplers(draws);
+}
+
+void MeshViewer::set_overlay(MeshOverlay* overlay) noexcept {
+    impl_->overlay = overlay;
 }
 
 MeshSamplerCacheMetrics MeshViewer::sampler_cache_metrics() const noexcept {

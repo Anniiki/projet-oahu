@@ -48,6 +48,10 @@ struct Material2DMParameters {
     std::optional<std::size_t> layer_index;
     // Includes the original 32-bit link word, never a host pointer.
     std::vector<std::byte> opaque_payload;
+    // Type-1 PAR (observed in world terrain, size 0x90): LAY list at +70,
+    // count at +14, in source order. Empty for every other PAR. The role of
+    // each listed layer (blend, detail, mask) is not established.
+    std::vector<std::size_t> layer_list;
 };
 
 struct Material2DMEntry {
