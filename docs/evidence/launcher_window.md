@@ -35,7 +35,7 @@ Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
   FSR, ray tracing on the original Direct3D 9 renderer) or not applicable.
 - An option that does not work on the target is greyed with its reason,
   never shown as active. Options that act through the player mode stay
-  greyed until Play exists ("Applies once Play is available"). While the
+  greyed whenever Play is unavailable ("Applies once Play is available"). While the
   game runs, the game's options are greyed ("comes back when it closes");
   the launcher's preferences stay available.
 - Values are kept in `etat\options.json` (schema 1). Members this version

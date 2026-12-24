@@ -1,6 +1,6 @@
 # Translation of D3D9 programs (SM2) to HLSL and local DXIL cache
 
-This work builds our own D3D9 device on D3D12 in place of D3D9On12. This project platform code follows the public Direct3D 9 token format. It reconstructs no game routines. It serves the mod. The native client still lacks D3D9 command translation ([renderer plan](../native_renderer_plan.md)).
+This work builds our own D3D9 device on D3D12 in place of D3D9On12. This project platform code follows the public Direct3D 9 token format. It reconstructs no game routines. It serves the mod. The native client does not use D3D9 command translation ([renderer plan](../native_renderer_plan.md)).
 
 ## What exists
 

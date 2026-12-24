@@ -2,7 +2,7 @@
 
 ## Role
 
-`tdur_vmf_shapes` (`include/tdur/assets/vmf_shapes.hpp`, `src/assets/vmf_shapes.cpp`) decodes visual definitions from a PC movie already validated by `VmfMovie` ([vmf_movie_reader.md](vmf_movie_reader.md)). It handles shapes (type2), fonts (type10), editable text (type37) and image sizes (type20). The [format inventory](vmf_format_inventory.md) left “geometry 2/46” and text unresolved. This module covers types 2, 10, 20 and 37 in PC movies (type46 does not appear in HUD movies and remains undecoded). Xbox movies are not read here.
+`tdur_vmf_shapes` (`include/tdur/assets/vmf_shapes.hpp`, `src/assets/vmf_shapes.cpp`) decodes visual definitions from a PC movie already validated by `VmfMovie` ([vmf_movie_reader.md](vmf_movie_reader.md)). It handles shapes (type2), fonts (type10), editable text (type37) and image sizes (type20). The [format inventory](vmf_format_inventory.md) left “geometry 2/46” and text unresolved. This module covers types 2, 10, 20 and 37 in PC movies (type46 does not appear in HUD movies and remains undecoded). Console-profile movies are not read here.
 
 ## Observed grammar (PC, little-endian)
 
@@ -37,7 +37,7 @@ Shapes are therefore **already triangulated**. No curves or outlines need recons
 
 ## Rejections
 
-Xbox profile, record outside the movie, nonfinite bounds or values, fill list outside the record or with gaps, unobserved fill type, group tag or glyph layout, group without a fill, triangles or points outside the record or beyond limits (shapes, fills, triangles, glyphs), glyph slots that do not end the record, glyph outside its slots, misplaced record end, text shorter than 120 bytes or not a multiple of 4, image size other than 40 or 44.
+Non-PC profile, record outside the movie, nonfinite bounds or values, fill list outside the record or with gaps, unobserved fill type, group tag or glyph layout, group without a fill, triangles or points outside the record or beyond limits (shapes, fills, triangles, glyphs), glyph slots that do not end the record, glyph outside its slots, misplaced record end, text shorter than 120 bytes or not a multiple of 4, image size other than 40 or 44.
 
 ## Validation
 

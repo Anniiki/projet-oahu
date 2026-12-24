@@ -8,13 +8,13 @@ OpenTDU is a secondary reference. Its engine is neither imported nor linked.
 
 ## For players
 
-A controller preview for the original PC game is in preparation. This
-source update does not include a player download. Wait for a launcher ZIP
-on the [Releases page](https://github.com/Anniiki/projet-oahu/releases).
-The development tools and source archives cannot install the preview.
+Try the controller preview with your own unmodified PC copy of Test Drive Unlimited 1.66 A. The launcher prepares a separate copy for the mod. You can keep playing the original game with your regular saves. The reconstructed game is still in development.
 
-See the [Player Guide](docs/players/PLAYER-GUIDE.md),
-[FAQ](docs/players/FAQ.md) and [preview notes](docs/players/RELEASE-NOTES.md).
+On the [Releases page](https://github.com/Anniiki/projet-oahu/releases), download the launcher archive (ZIP). Skip the source code downloads. Extract all files outside the game folder. Open `ProjetOahu.exe` and choose **Prepare the game**. To go back, close the preview and start your original game as usual. Developers can use [Downloads](docs/downloads.md).
+
+See the [Player Guide](docs/players/PLAYER-GUIDE.md) to remove the preview and keep your progress, the
+[FAQ](docs/players/FAQ.md) and the [release notes](docs/players/RELEASE-NOTES.md).
+
 The [scenery example](docs/evidence/native_sun.md) shows how the separate
 native renderer handles sunlight, mist and ground shadows. The
 [road sound example](docs/evidence/native_road_sound.md) uses the mixer
@@ -22,7 +22,7 @@ on its own. The separate driving sample still plays engine sounds only.
 
 ## About the reconstruction
 This repository contains reconstructed code, tests and documented findings.
-Players must provide their own local game installation. The planned preview will include no game executable, original game archives, saves or product keys.
+Players must provide their own local game installation. The download includes no game executable, original game archives, saves or product keys.
 
 The project drew the Xbox and PlayStation button icons. Their tables use texture names, dimensions and hashes read from the game. The icons contain no pixels from the game.
 
@@ -99,7 +99,7 @@ builds and the separate configuration of the Win32 mod.
 
 ## Downloads and roadmap
 
-See the [preview plans](#for-players) and [development tools](docs/downloads.md). The [roadmap](docs/roadmap.md) describes the work planned for the reconstructed game.
+Use the [player instructions above](#for-players) for the launcher archive. The [roadmap](docs/roadmap.md) describes the work planned for the reconstructed game.
 
 ## Contributing and evidence
 

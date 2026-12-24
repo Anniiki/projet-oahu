@@ -8,11 +8,12 @@ OpenTDU est une référence secondaire ; son moteur n’est pas importé ni lié
 
 ## Pour les joueurs
 
-Nous préparons une préversion pour jouer à la manette avec votre exemplaire
-PC du jeu. Cette mise à jour des sources ne fournit aucun téléchargement
-pour jouer. Attendez la publication du ZIP du lanceur sur la
-[page des versions](https://github.com/Anniiki/projet-oahu/releases).
-Les outils de développement et les archives du code ne l’installent pas.
+Jouez à la manette avec votre exemplaire PC du jeu, en version 1.66 A non
+modifiée. Le lanceur prépare une copie séparée ; votre jeu et vos
+sauvegardes habituels restent à part. Téléchargez le ZIP du lanceur sur la
+[page des versions](https://github.com/Anniiki/projet-oahu/releases), pas
+les archives du code. Extrayez tout hors du dossier du jeu, ouvrez
+`ProjetOahu.exe`, puis choisissez **Préparer le jeu**.
 
 Consultez le [guide du joueur](docs/players/GUIDE-JOUEUR.fr.md), la
 [FAQ en anglais](docs/players/FAQ.md) et les
@@ -22,7 +23,7 @@ les ombres au sol du moteur en développement. Les
 [sons de la route](docs/evidence/native_road_sound.md) sont traités
 dans le mélangeur. Dans l’exemple de conduite, on entend seulement le moteur.
 
-Le jeu complet est en cours de reconstruction. La préversion ne contiendra
+Le jeu complet est en cours de reconstruction. La préversion ne contient
 ni le programme du jeu, ni ses archives, ni sauvegarde, ni clé de produit.
 
 Le projet a dessiné les icônes des touches Xbox et PlayStation.
@@ -32,7 +33,7 @@ relevés dans le jeu. Les icônes ne reprennent aucun pixel du jeu.
 ## Objectif
 
 - Reconstruire le jeu sur Windows x64, en commençant par la conduite hors ligne.
-- Afficher le monde avec Direct3D 12 et étudier une variante Vulkan.
+- Afficher le client reconstruit directement avec **Direct3D 12 natif** (avec Vulkan prévu en variante) et construire un chemin D3D9-sur-D3D12 direct pour le mod afin de remplacer D3D9On12.
 - Dissocier le rythme de la simulation de celui des images.
 - Prendre en charge les manettes Xbox et PlayStation et leurs icônes.
 - Proposer plusieurs modes d’affichage et un lanceur Windows.
@@ -46,14 +47,13 @@ sous-système.
 Les lecteurs de banques, textures, modèles, scènes et matières ouvrent les
 données locales en lecture seule. Les visualiseurs D3D12 natifs affichent des
 ressources officielles et des assemblages explicitement choisis, avec tests
-de pixels, profondeur et redimensionnement. Le monde, les matériaux complets,
-le gameplay et leurs transitions restent à raccorder.
+de pixels, profondeur et redimensionnement. Les 4 470 shaders distincts relevés dans une installation du jeu ont tous été traduits et compilés ; des essais graphiques séparés ont vérifié des exemples choisis, sans validation complète en jeu. Le monde, les matériaux complets, le gameplay et leurs transitions restent à raccorder.
 
 Les modules de simulation fixe, conduite, configuration, entrées et interface
 sont reconstruits et testés séparément. Ces résultats de composants ne valident
 pas une partie complète et jouable.
 
-Le pont D3D9On12 du mod d’observation sert aux essais de l’ancien exécutable.
+Le mod Win32 enveloppe l’ancien exécutable PC via un pont D3D9On12 pour des correctifs de confort (affichage sans bordure, gestion du focus et du curseur, diagnostics de plantage et suppression de profil sans Shell). Un autre chemin de rendu pour le mod est en cours d’essai ; son effet sur la régularité en conduite reste à mesurer.
 Il est distinct du [renderer natif final](docs/native_renderer_plan.md).
 
 ## Structure
@@ -61,11 +61,11 @@ Il est distinct du [renderer natif final](docs/native_renderer_plan.md).
 | Chemin | Contenu |
 | --- | --- |
 | `include/tdur/`, `src/` | Ressources, jeu, physique, entrées et interface |
-| `src/render/d3d12/` | Backend D3D12 natif et visualiseurs |
+| `src/render/d3d12/`, `src/render/d3d9sm2/` | Backend D3D12 natif, visualiseurs et traducteur D3D9 SM2 vers HLSL |
 | `tests/` | Scénarios C++ et fixtures synthétiques |
-| `mod/` | Instrumentation Win32 et lanceur d’observation isolé |
+| `mod/` | Pont du mod Win32, correctifs de confort, diagnostics de plantage et lanceur isolé |
 | `docs/evidence/` | Comportements établis, provenance et limites |
-| `tools/` | Outils de préparation des versions |
+| `tools/` | Outil local de cache de shaders DXIL (`sm2_cache`), résumé de minidump et préparation des versions |
 
 ## Construire et tester
 

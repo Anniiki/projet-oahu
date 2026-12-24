@@ -30,5 +30,5 @@ asset, save or product key is included.
 
 Snapshots currently serve development and inspection. Full gameplay,
 authenticated multiplayer, two-PC co-op and the final installer remain
-under reconstruction. A playable preview must meet the
-co-op readiness criteria.
+under reconstruction. The player preview is a separate
+download and does not include co-op.

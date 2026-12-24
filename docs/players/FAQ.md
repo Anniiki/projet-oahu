@@ -1,14 +1,10 @@
-# Projet Oʻahu | Controller preview FAQ
+# Projet Oʻahu | Player FAQ (0.1.0)
 
-> **Preview in development.** Use these steps only after the launcher
-> ZIP is published. This source update contains no player download.
-> [Home](../../README.md)
-
-Use this FAQ with the [Player Guide](PLAYER-GUIDE.md) for the controller preview. We still need to check the whole process from installation to play and removal in one run.
+Use this FAQ with the [Player Guide](PLAYER-GUIDE.md) for the controller preview. We checked preparing, playing and removing separately with test tools, not yet with the launcher's own buttons in one run.
 
 ## 1. I only extracted ProjetOahu.exe. Why won’t it start?
 
-Extract the **whole archive** into a new folder outside your game. Keep the files together and run `ProjetOahu.exe` from there. You need your own unmodified PC copy of Test Drive Unlimited 1.66 A and 13 GB free on a local drive (the game copy itself uses about 8 GB).
+Extract the **whole archive** into a new folder outside your game. Keep the files together and run `ProjetOahu.exe` from there. You need your own unmodified PC copy of Test Drive Unlimited 1.66 A, x64 Windows and 13 GB free on a local drive (the game copy itself uses about 8 GB).
 
 The project drew the Xbox and PlayStation button icons. Their tables use texture names, dimensions and hashes read from the game. The icons contain no pixels from the game.
 
@@ -22,20 +18,20 @@ If the same message returns, save the wording and report it. Passing the version
 
 ## 3. My latest drive is missing. Which saves am I looking at?
 
-Start the original game for your usual saves. Open **Projet Oʻahu** for your preview saves. After the first copy, progress in one stays separate from the other.
+Start the original game for your usual saves. Open **Projet Oʻahu** for your preview saves. Once you have played with the preview profile, playing the original game will not update it.
 
 | What you want | Where to look |
 | --- | --- |
 | Your regular saves | Open your Windows **Documents** folder, then `Test Drive Unlimited\savegame`. |
 | Your preview saves | Open `joueur\documents\Test Drive Unlimited\savegame` in the installed ProjetOahu folder. |
-| Earlier copies of changed preview saves | Look in `joueur\generations`. A copy can be made before the next session after a change. |
-| Saves mentioned in a warning about a different location | Follow the folder named in the warning under `joueur\hors-documents`. The preview does not load these automatically. |
+| Earlier copies of changed preview saves | Open a dated folder in `joueur\generations`, then `savegame`. A new copy can appear before a session if your saves have changed. |
+| Saves mentioned in a warning about a different location | If a warning names a folder, follow it. Otherwise check the dated folders under `joueur\hors-documents` for `savegame`. These saves are not loaded automatically. |
 
 Paste `%LOCALAPPDATA%\ProjetOahu` into File Explorer first. If the launcher is elsewhere, right-click its desktop shortcut and choose **Open file location**. The download folder can be different.
 
 If your preview profile is empty, check whether you already had regular saves when you first prepared the game.
 
-Before preparation, make sure the save files listed in Documents are available on this PC. Keep both sets of saves intact. Once you have played with the preview profile, later drives in the original game do not update it.
+Before preparation, make sure the save files listed in Documents are available on this PC. Keep both sets of saves intact.
 
 ## 4. Can I remove the preview and keep my progress?
 
@@ -64,6 +60,6 @@ Remove names and personal paths from anything you share. A crash file can includ
 
 ## 6. Which problems are still open?
 
-- In an earlier test on one PC, the game crashed when starting a new game after creating a profile. A similar crash had occurred without the mod. We could not determine the cause at the time. Tell us if you were creating a profile or loading one.
-- We still need to check PlayStation controllers and switching controllers in the game. The planned preview does not support steering wheels or force feedback.
-- If the map gets stuck loading or traffic stutters, say which one you saw and whether the rest of the picture kept moving. There is no confirmed general fix for traffic stutter in the planned preview.
+- In an earlier test on one PC, the game crashed when starting a new game after creating a profile. A similar crash had occurred without the mod. We could not determine the cause at the time. It did not happen in our new game with release 0.1.0. Tell us if you were creating a profile or loading one.
+- We still need to check PlayStation controllers and switching controllers in the game. This release does not support steering wheels or force feedback.
+- If the map gets stuck loading or traffic stutters, say which one you saw and whether the rest of the picture kept moving. There is no confirmed general fix for traffic stutter in this release.

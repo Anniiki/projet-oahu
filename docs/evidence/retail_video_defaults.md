@@ -30,24 +30,21 @@ x86 VA, preferred base `0x00400000`:
 - Secondary Platinum/Paradise: SHA-256
   `f452afcdacc3d69858ea8188befd4764b0994c72120892d78a7cac98c77de6ed`.
 
-The Ghidra 12.2 investigation of the secondary uses the snapshot of the
-earlier video configuration study. Its outputs are grouped as follows:
+The static analysis of the secondary binary builds on the
+earlier video configuration study. It covers these topics:
 
-| Files | Question established |
-| --- | --- |
-| `02..09` | Clear, local initialization, video reapplication, device selection |
-| `10..24` | References to the scalars, callers, mode change and quality |
-| `25..46` | Local constructor/reset, presentation parameters, device creation |
-| `47..63` | Copy to the renderer, intermediate targets, format tables |
-| `65..78` | Instructions and bytes of unrecognized entries, CreateDevice/Reset distinction |
-| `79..80` | Resource release after Reset |
+- Clear, local initialization, video reapplication, device selection.
+- References to the scalars, callers, mode change and quality.
+- Local constructor/reset, presentation parameters, device creation.
+- Copy to the renderer, intermediate targets, format tables.
+- Instructions and bytes of unrecognized entries, CreateDevice/Reset distinction.
+- Resource release after Reset.
 
 Function requests on `9de1b5` and `994840` are refused because these addresses
 are not recognized as functions. The refusals are kept; their
 instructions/bytes and static MSVC dumpbin 14.44.35229.0 complements give the
 bounded ranges. `996850` is likewise handled through instructions and bounded
-assembly, without inventing a Ghidra signature for it. The bundle and the
-snapshot are exported and the session is closed. No game was launched by this
+assembly, without inventing a function signature for it. No game was launched by this
 investigation; no account content or login code was read.
 
 The targeted disk comparisons contain the SHAs and the equalities of the
@@ -70,7 +67,7 @@ The offsets of the INI callback are established in
 `9de1b0` pushes the address `114c0c0` then calls the constructor `898b80`.
 Its `LocalPlayerData` starts at `object+a4`, hence `114c164` for this instance.
 
-| VA | Type/length | Observed role | Trial 12 |
+| VA | Type/length | Observed role | Memory sample |
 | --- | --- | --- | --- |
 | `011403dc` | 32-bit integer / 4 | AA request of the configuration service (`1140360+7c`) | 2, request corresponding to AA4 |
 | `011403e0` | boolean / 1 | HDRI request (`1140360+80`) | 1 |
@@ -81,13 +78,13 @@ Its `LocalPlayerData` starts at `object+a4`, hence `114c164` for this instance.
 | `01149b2c` | 32-bit integer / 4 | Renderer HDR parameter (`+912c`) | 0 |
 | `0114b0b0` | 32-bit integer / 4 | Renderer quality/LOD (`+a6b0`) | 2 |
 
-The 26 samples of trial 12, with no unreadable read, keep these values during
+The 26 memory samples, with no unreadable read, keep these values during
 their window of about five seconds. The complete catalog counts 22 scalars and
 **79 bytes** per sample. This agrees with the initial copy of the preferences,
 without constituting a trace of every write or a proof of the render resources
 finally allocated.
 
-The absence of exact Ghidra references on `11403dc/e0` does not indicate an
+The absence of direct static cross-references on `11403dc/e0` does not indicate an
 absence of use: the callbacks access the object through offsets. Likewise, the
 clear uses an ESI base, not the global preference addresses as literals.
 
@@ -193,7 +190,7 @@ does not observe `RT_MAIN_MSAA`.
 
 The setter `993b50` accepts the qualities 0, 1 and 2. It uses respectively the
 distance factors 0.25, 0.5 and 1, and another factor 0.6, 0.8 and 1. It
-publishes the choice in `1161e84`. Trial 12 already has quality 2 in the
+publishes the choice in `1161e84`. The memory sample already has quality 2 in the
 preference and the renderer; no lowering of this setting is observed.
 
 ## Standalone settings checks

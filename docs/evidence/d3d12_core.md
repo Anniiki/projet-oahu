@@ -11,7 +11,7 @@ This work implements our own D3D9 device on D3D12 in place of D3D9On12. This mod
 | Device, root signature, GPU ring, dynamic buffers, pipeline cache, swap chain | `d3d12_core.hpp`, `d3d12_core.cpp` | Win32 and x64 |
 | Tests | `tests/d3d12core_logic_test.cpp`, `tests/d3d12core_gpu_test.cpp` | Win32 and x64 |
 
-The root targets are `tdur_d3d12_core_logic` and `tdur_d3d12_core` (`x64-offline` and `win32-offline`). Target `tdur_d3d12_core` in `mod/` (preset `mod-win32`) is not yet linked to the `dinput8.dll` proxy. CTest runs `d3d12_core_logic` and `d3d12_core_warp` at the root and `d3d12_core_logic_win32` and `d3d12_core_warp_win32` for the mod. `d3d12_core_hardware` requires `-DTDUR_D3D12_CORE_HARDWARE_TEST=ON` because the presets build no hardware GPU tests. No exception crosses the interface. Each failure returns a `CoreError` (HRESULT and named D3D12 step).
+The root targets are `tdur_d3d12_core_logic` and `tdur_d3d12_core` (`x64-offline` and `win32-offline`). Target `tdur_d3d12_core` in `mod/` (preset `mod-win32`) is not linked to the `dinput8.dll` proxy in this tree. That link arrives with the next mod update (see the [device note](d3d9_device.md)). CTest runs `d3d12_core_logic` and `d3d12_core_warp` at the root and `d3d12_core_logic_win32` and `d3d12_core_warp_win32` for the mod. `d3d12_core_hardware` requires `-DTDUR_D3D12_CORE_HARDWARE_TEST=ON` because the presets build no hardware GPU tests. No exception crosses the interface. Each failure returns a `CoreError` (HRESULT and named D3D12 step).
 
 ## Root signature binding contract
 

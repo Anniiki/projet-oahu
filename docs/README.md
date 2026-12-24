@@ -8,7 +8,7 @@ evidence limitations are retained in those notes.
 
 | Area | Starting points |
 | --- | --- |
-| Controller preview plans | [Player Guide](players/PLAYER-GUIDE.md), [French guide](players/GUIDE-JOUEUR.fr.md), [FAQ](players/FAQ.md), [Preview notes](players/RELEASE-NOTES.md) |
+| Controller preview | [Player Guide](players/PLAYER-GUIDE.md), [French guide](players/GUIDE-JOUEUR.fr.md), [FAQ](players/FAQ.md), [Release notes](players/RELEASE-NOTES.md) |
 | Scope and priorities | [Roadmap](roadmap.md) |
 | Building and releases | [Building and testing](building.md), [development releases](releases.md), [tools package and installer](evidence/installer_tooling.md) |
 | Startup and configuration | [Lifecycle composition](evidence/startup_lifecycle_binding.md), [service registration](evidence/startup_completion.md), [service cycles](evidence/startup_service_cycles.md), [mode work queue](evidence/startup_mode_queue.md), [file sources](evidence/startup_file_sources.md), [configuration loading](evidence/configuration_drivers.md) |

@@ -1,14 +1,10 @@
 # Projet Oʻahu | Player Guide
 
-> **Preview in development.** Use these steps only after the launcher
-> ZIP is published. This source update contains no player download.
-> [Home](../../README.md)
-
-Use a controller with your own PC copy of Test Drive Unlimited. The launcher prepares a separate copy for the preview. We still need to check the whole process from installation to play and removal in one run.
+Use a controller with your own PC copy of Test Drive Unlimited. The launcher prepares a separate copy for the preview. We checked preparing, playing and removing separately with test tools, not yet with the launcher's own buttons in one run.
 
 ## What you need
 
-- Designed for Windows 10 (version 1703 or later) and Windows 11. Our in-game tests so far were on Windows 11 only.
+- x64 Windows. Designed for Windows 10 (version 1703 or later) and Windows 11. Our in-game tests so far were on Windows 11 only.
 - An unmodified PC copy of Test Drive Unlimited 1.66 A. The launcher can install even if the game check later fails. It checks the game program and required data files.
 - 13 GB free on a local drive (the game copy itself uses about 8 GB).
 
@@ -21,7 +17,7 @@ The project drew the Xbox and PlayStation button icons. Their tables use texture
 1. On the [Releases page](https://github.com/Anniiki/projet-oahu/releases), download the player preview ZIP containing the launcher. Skip the source code files.
 2. In File Explorer, right-click the ZIP and choose **Extract All**. Pick a new folder outside the game folder. Keep all the files together.
 3. In the new folder, double-click `ProjetOahu.exe`. It installs and opens the launcher. Look for **Projet Oʻahu** on your desktop or Start menu. If neither shortcut can be created, a message shows where the program is installed.
-4. Choose **Prepare the game**. If asked, select your original game folder. The launcher makes a separate copy. The first time, it copies any existing saves into your preview profile. If it finds none, you start with an empty profile.
+4. Choose **Prepare the game**. If asked, select your original game folder. The launcher makes a separate copy. The first time, it copies the game saves available locally in Windows Documents into your preview profile. If it finds none, you start with an empty profile.
 
 Windows may warn you because the programs have no Windows publisher signature. Check that you downloaded the archive from the project’s release page. If Windows blocks it, stop and note the exact message. The launcher's separate check verifies updates from the project.
 
@@ -30,6 +26,8 @@ Windows may warn you because the programs have no Windows publisher signature. C
 Open the **Projet Oʻahu** shortcut on your desktop or Start menu. In the launcher, choose **Play** when the game is ready.
 
 You can review graphics, gameplay and controls before you play. If you use a controller, connect it before starting the game. Quit through the game's own menu.
+
+If Discord is running, your friends can see what you do in the game and which car you drive. To turn this off, choose **Preferences** > **Discord status** > **Off**.
 
 To find the installed folder, paste `%LOCALAPPDATA%\ProjetOahu` into the File Explorer address bar and press Enter. If you installed on another drive, right-click the **Projet Oʻahu** desktop shortcut and choose **Open file location**.
 

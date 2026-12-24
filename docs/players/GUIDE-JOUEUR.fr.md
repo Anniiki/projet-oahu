@@ -1,14 +1,10 @@
 # Projet Oʻahu | Guide du joueur
 
-> **Préversion en préparation.** Ces étapes ne seront utilisables
-> qu’après la publication du ZIP du lanceur. Aucun fichier à installer
-> n’accompagne cette mise à jour du code. [Accueil](../../README.fr.md)
-
-La préversion prévoit le jeu à la manette avec votre exemplaire PC de Test Drive Unlimited. Le lanceur prépare une copie séparée pour la préversion. Il reste à vérifier tout le parcours en une fois, de l’installation à la désinstallation en passant par une partie.
+Jouez à la manette avec votre exemplaire PC de Test Drive Unlimited. Le lanceur prépare une copie séparée pour la préversion. Nous avons vérifié la préparation, le jeu et la désinstallation séparément, avec des outils d’essai, pas encore depuis les boutons du lanceur.
 
 ## Ce qu’il vous faut
 
-- La préversion est conçue pour Windows 10 (version 1703 ou ultérieure) et Windows 11. Jusqu’à présent, nous avons effectué nos essais en jeu uniquement sous Windows 11.
+- Windows x64. La préversion est conçue pour Windows 10 (version 1703 ou ultérieure) et Windows 11. Jusqu’à présent, nous avons effectué nos essais en jeu uniquement sous Windows 11.
 - Test Drive Unlimited sur PC en version 1.66 A, sans modification. Le lanceur peut s’installer même si la vérification du jeu échoue ensuite. Elle porte sur le programme du jeu et les fichiers de données requis.
 - 13 Go libres sur un disque local (la copie du jeu en occupe environ 8).
 
@@ -21,7 +17,7 @@ Le projet a dessiné les icônes des touches Xbox et PlayStation. Leurs tables u
 1. Sur la [page des versions](https://github.com/Anniiki/projet-oahu/releases), téléchargez le fichier ZIP du lanceur de la préversion. Vous n’avez pas besoin des fichiers de code source.
 2. Dans l’Explorateur de fichiers, faites un clic droit sur le ZIP et choisissez **Extraire tout**. Choisissez un nouveau dossier en dehors du dossier du jeu. Gardez tous les fichiers ensemble.
 3. Dans le nouveau dossier, double-cliquez sur `ProjetOahu.exe`. Le programme installe et ouvre le lanceur. Cherchez **Projet Oʻahu** sur le bureau ou dans le menu Démarrer. Si aucun des deux raccourcis ne peut être créé, un message indique où le programme est installé.
-4. Choisissez **Préparer le jeu**. Si le lanceur le demande, sélectionnez le dossier du jeu d’origine. Le lanceur crée une copie séparée. La première fois, il copie vos sauvegardes habituelles dans le profil de la préversion. S’il n’en trouve aucune, vous commencez avec un profil vide.
+4. Choisissez **Préparer le jeu**. Si le lanceur le demande, sélectionnez le dossier du jeu d’origine. Le lanceur crée une copie séparée. La première fois, il copie dans le profil de la préversion les sauvegardes du jeu disponibles sur ce PC dans Documents. S’il n’en trouve aucune, vous commencez avec un profil vide.
 
 Windows peut afficher un avertissement car les programmes ne portent pas de signature d’éditeur Windows. Vérifiez que l’archive provient de la page des versions du projet. Si Windows la bloque, arrêtez-vous et notez le message exact. Le lanceur vérifie séparément la signature des mises à jour du projet.
 
@@ -30,6 +26,8 @@ Windows peut afficher un avertissement car les programmes ne portent pas de sign
 Ouvrez le raccourci **Projet Oʻahu** du bureau ou du menu Démarrer. Quand le jeu est prêt, choisissez **Jouer** dans le lanceur.
 
 Avant de jouer, vous pouvez vérifier les réglages graphiques, les options de jeu et les commandes. Si vous utilisez une manette, branchez-la avant de lancer le jeu. Quittez la partie par le menu du jeu.
+
+Si Discord est ouvert, vos amis peuvent voir ce que vous faites en jeu et la voiture que vous conduisez. Pour l’éviter, choisissez **Préférences** > **Statut Discord** > **Non**.
 
 Pour retrouver le dossier installé, collez `%LOCALAPPDATA%\ProjetOahu` dans la barre d’adresse de l’Explorateur de fichiers et appuyez sur Entrée. Si le lanceur est installé ailleurs, faites un clic droit sur son raccourci du bureau et choisissez **Ouvrir l’emplacement du fichier**.
 

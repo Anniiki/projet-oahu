@@ -126,7 +126,7 @@ The witness attaches an IUnknown to the real heap with SetPrivateDataInterface:
 its AddRef/Release follows the heap destruction without any COM facade passed
 to the GPU.
 [Microsoft contract](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12object-setprivatedatainterface).
-The other-device test uses HW and WARP: two CreateDevice calls on the same
+The other-device test (`d3d12_sampler_cache_hardware`) uses HW and WARP: two CreateDevice calls on the same
 adapter may return the singleton, so they do not constitute this case.
 [D3D12CreateDevice](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice).
 This part of the fixture requires both adapters on its host.
@@ -152,11 +152,11 @@ stutter remain to be measured separately.
 
 ## Integration into the main repository
 
-The integration batch builds the 50 explicit
-Release/x64 executable targets, then passes **53/53 CTest**, including the two
+At integration, the repository built the 50 explicit
+Release/x64 executable targets, then passed **53/53 CTest**, including the two
 new tests `d3d12_sampler_cache_hardware` and `d3d12_sampler_cache_warp`.
 Each of them reproduces the 93 checks, the 256 hits without new
 C++/heap/sampler allocation in the measured preparation and the 33 readbacks.
-The three cache sources have the same fingerprints as the final batch.
-The batch also retains the first 52/53 run and the fix for the SDL virtual
-test bench, described in [its evidence](sdl_gamepads.md).
+The three cache sources keep the same fingerprints after integration.
+A first run gave 52/53. The fix for the SDL virtual test bench is described in
+[its evidence](sdl_gamepads.md).
