@@ -16,6 +16,8 @@ using namespace tdur::mod;
 using Microsoft::WRL::ComPtr;
 unsigned checks = 0;
 unsigned logCalls = 0;
+// Lifecycle steps of the GPU drain, about eighteen for each device.
+unsigned gpuStepLines = 0;
 unsigned deviceCreatedEvents = 0;
 unsigned firstFrameEvents = 0;
 unsigned presentedFrameEvents = 0;
@@ -78,8 +80,11 @@ void CollectRequest(const CursorRecord& record) noexcept {
 unsigned constrainedLines = 0;
 unsigned reactionLines = 0;
 void Log(const char* event, HRESULT result, void*) noexcept {
-    ++logCalls;
     const std::string text(event);
+    if (text.starts_with("gpu-step "))
+        ++gpuStepLines;
+    else
+        ++logCalls;
     if (text.starts_with("display-borderless-constrained ")) {
         ++constrainedLines;
         if (text.ends_with(" bridge=reaction"))
@@ -498,6 +503,8 @@ int main(int argc, char** argv) {
               "public detours cleanly detached after all releases");
         Require(!DisplayHooksReport().installed, "detached state recorded");
         Require(logCalls < 40, "callback logging bounded to lifecycle/errors");
+        Require(gpuStepLines > 0 && gpuStepLines < 100,
+                "GPU step lines bounded to the lifecycle");
         std::cout << "display_hook_witness checks=" << checks
                   << " failures=0 logs=" << logCalls << "\n";
         return 0;

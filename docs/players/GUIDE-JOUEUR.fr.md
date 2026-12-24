@@ -33,9 +33,22 @@ Pour retrouver le dossier installé, collez `%LOCALAPPDATA%\ProjetOahu` dans la 
 
 Dans le dossier installé, ouvrez `joueur\documents\Test Drive Unlimited\savegame` pour retrouver vos sauvegardes de la préversion. Vos sauvegardes habituelles restent dans Documents, sous `Test Drive Unlimited\savegame`. Si une partie semble manquer, consultez la [FAQ en anglais](FAQ.md).
 
+### Plafond d’images et panneau de performances
+
+Dans **Graphismes** > **Plafond d’images**, choisissez la fréquence de votre écran, **Écran VRR : juste sous sa fréquence** pour un écran G-SYNC, FreeSync ou Adaptive-Sync, une valeur de 60 à 240, ou aucun plafond.
+
+En jeu, appuyez sur **F9** pour afficher, changer ou cacher le panneau de performances. Il montre les images par seconde, le temps de chaque image, la mémoire vidéo par usage et ce qui limite la vitesse. **Maj+F9** enregistre un rapport sur votre PC. Rien n’est envoyé.
+
+### Essais
+
+Les deux sont éteints au départ, et vous pouvez les éteindre de nouveau à tout moment.
+
+- **Graphismes** > **Rendu D3D12 direct (essai)** affiche le jeu avec notre propre code. Le premier lancement le prépare à partir de votre copie du jeu, pendant environ une minute et demie. En cas d’échec, le jeu démarre avec le rendu habituel.
+- **Jouabilité** > **Version 64 bits (essai)** ouvre le jeu que nous reconstruisons : conduite libre sur une copie de votre profil, sans rien enregistrer.
+
 ## 3. Utiliser une manette
 
-Les boutons suivent par défaut la disposition de la manette Xbox 360. Il reste à vérifier les manettes PlayStation et leurs icônes dans le jeu.
+Les boutons suivent par défaut la disposition de la manette Xbox 360. Choisissez les icônes **Modernes** ou **Xbox 360 (HD)** dans **Commandes** > **Icônes des boutons**. Il reste à vérifier les manettes PlayStation et leurs icônes dans le jeu.
 
 Dans le lanceur, essayez ces boutons sur une manette Xbox. Appuyez sur **A** pour sélectionner, **B** pour revenir, **LB** ou **RB** pour changer de page et **Start** pour jouer. Vous pouvez aussi utiliser le clavier ou la souris.
 

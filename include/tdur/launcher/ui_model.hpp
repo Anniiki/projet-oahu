@@ -42,6 +42,8 @@ enum class RowKind {
     purge_progress, // uninstall page: keep or remove the progress
     uninstall,      // uninstall page: confirms
     close,          // uninstall page: cancels, or closes once done
+    community,      // about page: the project's Discord
+    source_code,    // about page: the project's page on GitHub
 };
 
 // The uninstall page: asked, removing, then done or stopped.
@@ -131,6 +133,8 @@ enum class EffectKind {
     quit,
     uninstall,          // the player confirmed the uninstallation
     choose_game_folder, // the player asks to choose the game folder
+    open_community,     // the project's Discord, in the browser
+    open_source_code,   // the project's page on GitHub, in the browser
 };
 
 struct Effect {
@@ -185,6 +189,9 @@ struct OwnedText {
     std::string fr;
     std::string en;
 };
+// Keep the report code for support, even for an unfamiliar refusal.
+std::string player_refusal_en(std::string_view code);
+
 // The line about the last session: a refusal gives the player's own words,
 // and an unusual end names the folder of the session (left out when empty).
 OwnedText session_line(std::string_view result, std::string_view code,

@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -91,6 +92,18 @@ std::string car_display_name(std::string_view file);
 presence::GameState presence_state(const std::optional<PublishedState>& state,
                                    unsigned long game_pid,
                                    const CarNames* names = nullptr);
+
+// The folder of the game that runs, and the name shown for a car read there
+// once the game closed: its commercial name, else its file name.
+std::optional<std::filesystem::path> game_folder_of(const GameProcess& game);
+std::string car_name_in(const std::filesystem::path& game_folder,
+                        presence::Language language,
+                        const PublishedState& state);
+
+// The language of the presence: the launcher's own choice when there is one,
+// else the first of the user's languages (BCP 47 tags) the presence speaks.
+presence::Language presence_language(std::string_view preference,
+                                     std::span<const std::string> preferred);
 
 class PresenceSession {
   public:

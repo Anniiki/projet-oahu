@@ -431,6 +431,9 @@ Buffer::~Buffer() {
                                                   : Mapping::shadow,
                          desc_.bytes);
     }
+    if (kept_) {
+        m.stats_.buffer_bytes_kept -= desc_.bytes;
+    }
     if (has_block_) {
         // Recorded draws may still read it until the pending fence.
         m.pool_release(block_, std::max(last_use_, m.core_->pending()));
@@ -447,7 +450,7 @@ Buffer::~Buffer() {
 D3D12_GPU_VIRTUAL_ADDRESS Buffer::gpu_address() const {
     switch (storage_) {
     case Storage::gpu:
-        return resource_->GetGPUVirtualAddress();
+        return gpu_;
     case Storage::dynamic:
         return owner_->pool_gpu(block_);
     case Storage::cpu:
@@ -474,6 +477,34 @@ std::uint64_t Buffer::resource_offset() const {
 
 void Buffer::mark_used(std::uint64_t fence) {
     last_use_ = std::max(last_use_, fence);
+}
+
+void Buffer::keep_copy() {
+    auto& m = *owner_;
+    if (!std::exchange(relocked_, true) || keep_failed_ ||
+        m.stats_.buffer_bytes_kept + desc_.bytes >
+            m.policy_.kept_buffer_bytes) {
+        return;
+    }
+    std::unique_ptr<std::byte[]> copy;
+    try {
+        copy = std::make_unique_for_overwrite<std::byte[]>(desc_.bytes);
+    } catch (const std::bad_alloc&) {
+        keep_failed_ = true;
+        return;
+    }
+    // A failure leaves the lock to its own, smaller read back, which reports
+    // its error if it fails too; this buffer is not tried again.
+    if (!m.read_back(*this, 0, desc_.bytes, copy.get())) {
+        keep_failed_ = true;
+        return;
+    }
+    cpu_ = std::move(copy);
+    has_shadow_ = true;
+    kept_ = true;
+    m.ledger_.add(Mapping::shadow, desc_.bytes);
+    m.stats_.buffer_bytes_kept += desc_.bytes;
+    ++m.stats_.buffers_kept;
 }
 
 ResResult<std::byte*> Buffer::lock(std::uint32_t offset, std::uint32_t size,
@@ -539,6 +570,12 @@ ResResult<std::byte*> Buffer::lock(std::uint32_t offset, std::uint32_t size,
             m.refuse(refusal::kLockNested, kD3dErrInvalidCall));
     }
     std::byte* bits = nullptr;
+    if (!has_shadow_ && written_ && !request.read_only) {
+        keep_copy();
+        if (has_shadow_ && request.do_not_wait) {
+            ++m.stats_.do_not_wait_waits;
+        }
+    }
     if (has_shadow_) {
         bits = cpu_.get() + offset;
     } else {
@@ -929,6 +966,7 @@ ResourceManager::create_buffer(const BufferDesc& desc) {
             return std::unexpected(
                 refuse(refusal::kDevice, kD3dErrOutOfVideoMemory, hr));
         }
+        buffer->gpu_ = buffer->resource_->GetGPUVirtualAddress();
         const auto rd = buffer_desc(desc.bytes);
         buffer->video_bytes_ =
             core_->device()->GetResourceAllocationInfo(0, 1, &rd).SizeInBytes;
@@ -1167,6 +1205,26 @@ ResResult<void> ResourceManager::wait_fence(std::uint64_t fence) {
     return {};
 }
 
+void ResourceManager::note_readback(const ReadbackSite& site,
+                                    std::uint64_t wait_us) {
+    constexpr std::size_t kSites = 64;
+    stats_.readback_wait_us += wait_us;
+    for (auto& known : readback_sites_) {
+        if (known.texture == site.texture && known.width == site.width &&
+            known.height == site.height && known.format == site.format &&
+            known.usage == site.usage && known.pool == site.pool) {
+            ++known.count;
+            known.wait_us += wait_us;
+            return;
+        }
+    }
+    if (readback_sites_.size() < kSites) {
+        readback_sites_.push_back(site);
+        readback_sites_.back().count = 1;
+        readback_sites_.back().wait_us = wait_us;
+    }
+}
+
 ResResult<void> ResourceManager::read_back(Texture& texture,
                                            std::uint32_t subresource,
                                            const Box& box, std::byte* out,
@@ -1260,7 +1318,10 @@ ResResult<void> ResourceManager::read_back(Texture& texture,
     if (auto waited = wait_fence(*fence); !waited) {
         return waited;
     }
-    stats_.readback_wait_us += microseconds() - start;
+    note_readback({true, box.right - box.left, box.bottom - box.top,
+                   texture.desc_.format, texture.desc_.usage,
+                   static_cast<std::uint32_t>(texture.desc_.pool)},
+                  microseconds() - start);
     void* mapped = nullptr;
     const D3D12_RANGE whole{0, static_cast<SIZE_T>(slice_stride * slices)};
     hr = readback->Map(0, &whole, &mapped);
@@ -1324,7 +1385,9 @@ ResResult<void> ResourceManager::read_back(Buffer& buffer, std::uint32_t offset,
     if (auto waited = wait_fence(*fence); !waited) {
         return waited;
     }
-    stats_.readback_wait_us += microseconds() - start;
+    note_readback({false, size, 1, buffer.desc_.format, buffer.desc_.usage,
+                   static_cast<std::uint32_t>(buffer.desc_.pool)},
+                  microseconds() - start);
     void* mapped = nullptr;
     const D3D12_RANGE whole{0, size};
     hr = readback->Map(0, &whole, &mapped);

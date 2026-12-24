@@ -6,10 +6,13 @@
 #include "tdur/render/d3d9dev/d3d9_scene.hpp"
 #include "tdur/render/d3d9dev/d3d9_state.hpp"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,6 +76,97 @@ void formats() {
           "mip level dimensions");
 }
 
+// The one fixed-function form drawn, and its refusals.
+void fixed_function() {
+    const auto glyph =
+        dev::fvf_declaration(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    const auto flat =
+        dev::fvf_declaration(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    const auto bare = dev::fvf_declaration(D3DFVF_XYZRHW | D3DFVF_TEX1);
+    dev::RenderStates states;
+    states.values[D3DRS_LIGHTING] = FALSE;
+    dev::StageStates stages{};
+    stages[0][D3DTSS_COLOROP] = stages[0][D3DTSS_ALPHAOP] = D3DTOP_MODULATE;
+    stages[0][D3DTSS_COLORARG1] = stages[0][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
+    stages[0][D3DTSS_COLORARG2] = stages[0][D3DTSS_ALPHAARG2] = D3DTA_DIFFUSE;
+    stages[1][D3DTSS_COLOROP] = D3DTOP_DISABLE;
+    if (!glyph || !flat || !bare) {
+        check(false, "fixed-function declarations");
+        return;
+    }
+    const auto screen = dev::fixed_function(states, stages, *glyph, true);
+    const auto world = dev::fixed_function(states, stages, *flat, true);
+    check(screen && screen->transformed && world && !world->transformed,
+          "fixed function: modulated texture, vertices transformed or not");
+    const auto refused = [&](const dev::RenderStates& s,
+                             const dev::StageStates& t,
+                             std::span<const D3DVERTEXELEMENT9> e,
+                             bool textured, std::string_view name) {
+        const auto got = dev::fixed_function(s, t, e, textured);
+        return !got && got.error().starts_with(name);
+    };
+    auto lit = states;
+    lit.values[D3DRS_LIGHTING] = TRUE;
+    auto fog = states;
+    fog.values[D3DRS_FOGENABLE] = TRUE;
+    auto clipped = states;
+    clipped.values[D3DRS_CLIPPLANEENABLE] = 1;
+    auto added = stages;
+    added[0][D3DTSS_COLOROP] = D3DTOP_ADD;
+    auto second = stages;
+    second[1][D3DTSS_COLOROP] = D3DTOP_MODULATE;
+    auto stored = stages;
+    stored[0][D3DTSS_RESULTARG] = D3DTA_TEMP;
+    auto shiny = states;
+    shiny.values[D3DRS_SPECULARENABLE] = TRUE;
+    std::vector<D3DVERTEXELEMENT9> two_colors(glyph->begin(), glyph->end());
+    two_colors.insert(two_colors.begin(),
+                      {0, 28, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT,
+                       D3DDECLUSAGE_COLOR, 1});
+    check(refused(states, stored, *glyph, true, "fixed-function stages") &&
+              refused(shiny, stages, two_colors, true,
+                      "fixed-function specular") &&
+              dev::fixed_function(shiny, stages, *glyph, true).has_value(),
+          "result outside the current register and specular colour refused");
+    check(refused(lit, stages, *flat, true, "fixed-function lighting") &&
+              refused(fog, stages, *glyph, true, "fixed-function fog") &&
+              refused(clipped, stages, *flat, true,
+                      "fixed-function clip planes") &&
+              refused(states, added, *glyph, true, "fixed-function stages") &&
+              refused(states, second, *glyph, true, "fixed-function stages") &&
+              refused(states, stages, *glyph, false, "fixed-function stages") &&
+              refused(states, stages, *bare, true, "fixed-function vertex"),
+          "fixed function: any other state refused by its name");
+    check(dev::fixed_function(lit, stages, *glyph, true).has_value(),
+          "lighting without effect on transformed vertices");
+    D3DMATRIX world_matrix{};
+    world_matrix._11 = 2;
+    world_matrix._22 = world_matrix._33 = world_matrix._44 = 1;
+    world_matrix._41 = 3;
+    D3DMATRIX scale{};
+    scale._11 = scale._22 = scale._33 = 10;
+    scale._44 = 1;
+    const D3DVIEWPORT9 viewport{8, 4, 200, 100, 0.25F, 0.75F};
+    const auto c =
+        dev::fixed_vertex_constants(world_matrix, scale, scale, viewport);
+    check(c.transform[0][0] == 200 && c.transform[3][0] == 300 &&
+              c.transform[3][3] == 1 &&
+              c.viewport == std::array<float, 4>{8, 4, 0.01F, 0.02F} &&
+              c.depth == std::array<float, 4>{0.25F, 2, 0, 0},
+          "constants: world, view, projection in rows; viewport");
+    auto mask = states;
+    mask.values[D3DRS_COLORWRITEENABLE] = 0;
+    auto tested = mask;
+    tested.values[D3DRS_ALPHATESTENABLE] = TRUE;
+    tested.values[D3DRS_ALPHAFUNC] = D3DCMP_GREATER;
+    check(dev::depth_only(mask, true) && !dev::depth_only(mask, false) &&
+              !dev::depth_only(states, true) && !dev::depth_only(tested, true),
+          "mask pass: no colour, one target, no alpha test");
+    check(dev::half_program(true, states, 0)
+              .starts_with("vertex program only fvf=0 write=f"),
+          "draw with a single program: refusal described");
+}
+
 void declarations() {
     check(dev::vertex_format(D3DDECLTYPE_D3DCOLOR) ==
               DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -80,6 +174,37 @@ void declarations() {
     check(!dev::vertex_format(D3DDECLTYPE_UBYTE4) &&
               !dev::vertex_format(D3DDECLTYPE_SHORT2),
           "UBYTE4 and SHORT2 rejected (unnormalized floats in D3D9)");
+    // DEC3N, normals of the game: x = 511, y = -511, z = 0, then the bounds.
+    const auto dec3n = [](int x, int y, int z, std::uint32_t top) {
+        const std::uint32_t v =
+            (static_cast<std::uint32_t>(x) & 1023U) |
+            ((static_cast<std::uint32_t>(y) & 1023U) << 10) |
+            ((static_cast<std::uint32_t>(z) & 1023U) << 20) | (top << 30);
+        std::array<std::byte, 4> bytes{};
+        std::memcpy(bytes.data(), &v, sizeof(v));
+        return dev::convert_vertex_value(bytes.data(), D3DDECLTYPE_DEC3N);
+    };
+    check(dec3n(511, -511, 0, 0) == std::array<float, 4>{1, -1, 0, 1} &&
+              dec3n(0, 0, -512, 3) == std::array<float, 4>{0, 0, -1, 1} &&
+              dec3n(73, -1, 256, 2) == std::array<float, 4>{73.0F / 511.0F,
+                                                            -1.0F / 511.0F,
+                                                            256.0F / 511.0F, 1},
+          "DEC3N: ten signed bits over 511, w = 1");
+    check(dev::converted_vertex_type(D3DDECLTYPE_DEC3N) &&
+              dev::converted_vertex_type(D3DDECLTYPE_UBYTE4) &&
+              !dev::converted_vertex_type(D3DDECLTYPE_UDEC3) &&
+              !dev::converted_vertex_type(D3DDECLTYPE_FLOAT3),
+          "types converted by the device");
+    const D3DVERTEXELEMENT9 world[] = {
+        {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION,
+         0},
+        {1, 0, D3DDECLTYPE_DEC3N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL,
+         0},
+        D3DDECL_END()};
+    const auto world_layout = dev::convert_declaration(world);
+    check(world_layout && world_layout->size() == 2 &&
+              (*world_layout)[1].format == DXGI_FORMAT_R32G32B32A32_FLOAT,
+          "scenery declaration with DEC3N normals accepted");
     const auto fvf =
         dev::fvf_declaration(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
     check(fvf && fvf->size() == 4 &&
@@ -287,6 +412,24 @@ void scene_logic() {
     d.refusals = 0;
     d.pipelines = 7;
     const auto line = block.take_line(3, d, 2048, 300);
+    dev::WaitCensus waits;
+    waits.add(-1, {});
+    for (int i = 0; i < 253; ++i)
+        waits.add(6600, {.cap = 2000});
+    waits.add(12300, {.cap = 100,
+                      .dxgi = 1100,
+                      .latency = 5100,
+                      .capture = 500,
+                      .resource = 400,
+                      .pipeline = 20});
+    waits.add(14000, {.resource = 7000});
+    waits.add(20000, {.pipeline = 8000});
+    check(waits.take(7) ==
+              "block=7 intervals=256 p99_us=12300 cap_us=100 dxgi_us=1100 "
+              "latency_us=5100 work_us=6000 capture_us=500 resource_us=400 "
+              "pipeline_us=20 begin_us=0 flush_us=0",
+          "p99 selects one whole interval, preserving its own waits");
+    check(waits.take(8).empty(), "interval samples cleared");
     dev::CensusBlock methods;
     for (int i = 1; i <= 100; ++i)
         methods.add_frame(100, 0, true, double(i));
@@ -297,6 +440,13 @@ void scene_logic() {
     check(methods.take_line(1, d, 0, 0).find("dev_p50_us=3 dev_p95_us=3") !=
               std::string::npos,
           "method block reset");
+    // Not measured: no method sample. The wait is taken out of the work.
+    methods.add_frame(12500, 0, false, -1.0, 6000);
+    check(methods.take_line(2, d, 0, 0)
+                  .find("dev_p50_us=0 dev_p95_us=0 present_p50_us=6000 "
+                        "present_p99_us=6000 work_p50_us=6500 "
+                        "work_p99_us=6500") != std::string::npos,
+          "presentation apart from the work");
     check(line.find("block=3 frames=256 intervals=255 span_us=1594005 "
                     "fg_pct=50 ") == 0 &&
               line.find(" iv_p50_us=6251 ") != std::string::npos &&
@@ -435,6 +585,7 @@ int main() {
     formats();
     lock_rectangles();
     declarations();
+    fixed_function();
     render_states();
     variants_and_fixed_state();
     samplers_and_shapes();

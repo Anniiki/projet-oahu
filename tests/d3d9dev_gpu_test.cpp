@@ -143,9 +143,10 @@ fx::Tokens colour_ps() {
 // --- Program sources ---------------------------------------------------------
 
 #if TDUR_D3D9DEV_DXC
-class DxcSource final : public dev::ProgramSource {
+template <class Compiler>
+class CompiledSource final : public dev::ProgramSource {
   public:
-    DxcSource(sm2::DxcCompiler dxc, std::filesystem::path write_root)
+    CompiledSource(Compiler dxc, std::filesystem::path write_root)
         : dxc_(std::move(dxc)), write_root_(std::move(write_root)) {}
     std::expected<std::vector<std::byte>, std::string>
     load(const core::ProgramRef& program,
@@ -177,12 +178,13 @@ class DxcSource final : public dev::ProgramSource {
         } else if (program.variant == core::ProgramVariant::alpha) {
             defines.emplace_back("D3D9_ALPHA_TEST", "1");
         }
-        if (program.shadow_mask)
-            defines.emplace_back("D3D9_SHADOW_SAMPLERS",
-                                 std::to_string(program.shadow_mask));
+        for (unsigned slot = 0; slot < 16; ++slot)
+            if (program.shadow_mask & (1u << slot))
+                defines.emplace_back("D3D9_SHADOW_SLOT_" + std::to_string(slot),
+                                     "1");
         auto blob = dxc_.compile(translated->hlsl, translated->target, defines);
         if (!blob) {
-            return std::unexpected("dxc " + blob.error());
+            return std::unexpected("shader " + blob.error());
         }
         ++compiled;
         if (!write_root_.empty()) {
@@ -202,7 +204,7 @@ class DxcSource final : public dev::ProgramSource {
     int compiled = 0;
 
   private:
-    sm2::DxcCompiler dxc_;
+    Compiler dxc_;
     std::filesystem::path write_root_;
 };
 #endif
@@ -933,6 +935,11 @@ Comparison compare(const Image& a, const Image& b) {
 
 void write_ppm(const std::filesystem::path& path, const Image& image,
                UINT width, UINT height, int scale = 1) {
+    auto raw_path = path;
+    raw_path += ".rgba";
+    std::ofstream raw(raw_path, std::ios::binary);
+    raw.write(reinterpret_cast<const char*>(image.data()),
+              static_cast<std::streamsize>(image.size() * sizeof(image[0])));
     std::ofstream out(path, std::ios::binary);
     out << "P6\n" << width << ' ' << height << "\n255\n";
     for (const auto p : image) {
@@ -1721,13 +1728,41 @@ D3DPRESENT_PARAMETERS parameters(HWND window) {
 
 // Census lines of our device and the last one seen.
 int census_lines = 0;
+std::string paired_interval;
 std::string last_census;
 void trial_log(const char* event, const char* detail, void*) noexcept {
     std::printf("  [%s] %s\n", event, detail);
+    if (std::string_view(event) == "d3d12-direct-interval")
+        paired_interval = detail;
     if (std::string_view(event) == "d3d12-direct-census") {
         ++census_lines;
         last_census = detail;
     }
+}
+
+struct FrameOrder {
+    int overlays = 0, waits = 0;
+    std::int64_t previous = 0, wait_start = 0;
+    bool ordered = true;
+    bool captured = false;
+};
+FrameOrder frame_order;
+void trial_overlay(HWND, std::int64_t previous, void*) noexcept {
+    auto& order = frame_order;
+    if (order.overlays)
+        order.ordered &= order.waits == order.overlays &&
+                         previous >= order.wait_start &&
+                         previous > order.previous;
+    order.previous = previous;
+    ++order.overlays;
+}
+void trial_pace(HWND, void*) noexcept {
+    auto& order = frame_order;
+    ++order.waits;
+    order.ordered &= order.overlays == order.waits;
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    order.wait_start = now.QuadPart;
 }
 
 // Copy of the presented image: asked once, then kept.
@@ -1746,6 +1781,7 @@ void trial_capture_ready(const std::byte* bgra, UINT width, UINT height,
                     bgra + static_cast<std::size_t>(y) * pitch,
                     static_cast<std::size_t>(width) * 4);
     }
+    frame_order.captured = frame_order.overlays == frame_order.waits + 1;
     captured_width = width;
     captured_height = height;
 }
@@ -1872,6 +1908,228 @@ bool released_texture_draw(IDirect3DDevice9* d, UINT width, UINT height,
     return true;
 }
 
+// Overlays are drawn without any program. A quad of
+// transformed vertices covers the left half of the target: its texture is
+// modulated by the diffuse colour, to the pixel; alpha test applies.
+bool fixed_function_draw(IDirect3DDevice9* d, UINT width, UINT height,
+                         std::string& why) {
+    ComPtr<IDirect3DTexture9> texture;
+    if (!hr_ok(d->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+                                &texture, nullptr),
+               "CreateTexture", why) ||
+        !fill_texture(
+            texture.Get(), 0, 4,
+            [](std::byte* row, UINT) {
+                auto* p = reinterpret_cast<std::uint32_t*>(row);
+                for (UINT x = 0; x < 4; ++x) {
+                    p[x] = 0x80ff8040U;
+                }
+            },
+            why)) {
+        return false;
+    }
+    struct Corner {
+        float x, y, z, rhw;
+        DWORD colour;
+        float u, v;
+    };
+    const float right = static_cast<float>(width / 2) - 0.5F;
+    const float bottom = static_cast<float>(height) - 0.5F;
+    const Corner corners[4] = {{-0.5F, -0.5F, 0.5F, 1, 0xffffffffU, 0, 0},
+                               {right, -0.5F, 0.5F, 1, 0xffffffffU, 1, 0},
+                               {-0.5F, bottom, 0.5F, 1, 0xffffffffU, 0, 1},
+                               {right, bottom, 0.5F, 1, 0xffffffffU, 1, 1}};
+    d->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    d->SetVertexShader(nullptr);
+    d->SetPixelShader(nullptr);
+    d->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    d->SetTexture(0, texture.Get());
+    d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    d->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    d->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+    d->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    d->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+    d->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    bool passed = true;
+    for (int pass = 0; pass < 2 && passed; ++pass) {
+        // Second pass: alpha 128 fails GREATEREQUAL 200, nothing is drawn.
+        d->SetRenderState(D3DRS_ALPHATESTENABLE, pass);
+        d->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATEREQUAL);
+        d->SetRenderState(D3DRS_ALPHAREF, 200);
+        d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff000011U, 1.0F, 0);
+        ComPtr<IDirect3DSurface9> bb;
+        Image image;
+        if (!hr_ok(d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners,
+                                      sizeof(Corner)),
+                   "DrawPrimitiveUP", why) ||
+            !hr_ok(d->GetRenderTarget(0, &bb), "GetRenderTarget", why) ||
+            !read_back(d, bb.Get(), width, height, image, why)) {
+            passed = false;
+            break;
+        }
+        for (std::size_t i = 0; i < image.size(); ++i) {
+            const bool inside = pass == 0 && i % width < width / 2;
+            if ((image[i] & 0xffffffU) != (inside ? 0xff8040U : 0x000011U)) {
+                why = "pass " + std::to_string(pass) + " pixel " +
+                      std::to_string(i) + " " + std::to_string(image[i]);
+                passed = false;
+                break;
+            }
+        }
+    }
+    d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    d->SetTexture(0, nullptr);
+    d->SetVertexDeclaration(nullptr);
+    return passed;
+}
+
+// A COM object as private data is held by the resource until it is
+// replaced, freed, or the resource dies.
+struct Counted final : IUnknown {
+    ULONG references = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** out) override {
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+    ULONG STDMETHODCALLTYPE Release() override { return --references; }
+};
+
+bool private_object(IDirect3DDevice9* d, std::string& why) {
+    constexpr GUID id{0x1f2e3d4c, 1, 2, {3, 4, 5, 6, 7, 8, 9, 10}};
+    Counted first;
+    Counted second;
+    ComPtr<IDirect3DTexture9> texture;
+    if (!hr_ok(d->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+                                &texture, nullptr),
+               "CreateTexture", why)) {
+        return false;
+    }
+    const auto set = [&](Counted& object, DWORD size) {
+        return texture->SetPrivateData(id, static_cast<IUnknown*>(&object),
+                                       size, D3DSPD_IUNKNOWN);
+    };
+    const bool held = set(first, 1) == D3DERR_INVALIDCALL &&
+                      set(first, sizeof(IUnknown*)) == D3D_OK &&
+                      first.references == 2;
+    IUnknown* read = nullptr;
+    DWORD size = sizeof(read);
+    const bool given = texture->GetPrivateData(id, &read, &size) == D3D_OK &&
+                       read == &first && first.references == 3;
+    first.Release();
+    const bool replaced = set(second, sizeof(IUnknown*)) == D3D_OK &&
+                          first.references == 1 && second.references == 2;
+    const bool freed =
+        texture->FreePrivateData(id) == D3D_OK && second.references == 1;
+    const bool again = set(first, sizeof(IUnknown*)) == D3D_OK;
+    texture.Reset();
+    const bool ended = again && first.references == 1;
+    if (!(held && given && replaced && freed && ended)) {
+        why = "held " + std::to_string(held) + " given " +
+              std::to_string(given) + " replaced " + std::to_string(replaced) +
+              " freed " + std::to_string(freed) + " ended " +
+              std::to_string(ended);
+        return false;
+    }
+    return true;
+}
+
+// A stencil pass with a vertex program and no pixel program, colour
+// writes off, then a full quad kept where the stencil is set.
+bool stencil_mask_draw(IDirect3DDevice9* d, UINT width, UINT height,
+                       std::string& why) {
+    const auto vs_tokens = menu_vs();
+    const auto ps_tokens = texture_ps();
+    ComPtr<IDirect3DVertexShader9> vs;
+    ComPtr<IDirect3DPixelShader9> ps;
+    ComPtr<IDirect3DVertexDeclaration9> decl;
+    ComPtr<IDirect3DTexture9> white;
+    ComPtr<IDirect3DSurface9> depth;
+    const D3DVERTEXELEMENT9 elements[] = {
+        {0, 0, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION,
+         0},
+        {0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT,
+         D3DDECLUSAGE_TEXCOORD, 0},
+        {0, 24, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR,
+         0},
+        D3DDECL_END()};
+    if (!hr_ok(d->CreateVertexShader(
+                   reinterpret_cast<const DWORD*>(vs_tokens.data()), &vs),
+               "CreateVertexShader", why) ||
+        !hr_ok(d->CreatePixelShader(
+                   reinterpret_cast<const DWORD*>(ps_tokens.data()), &ps),
+               "CreatePixelShader", why) ||
+        !hr_ok(d->CreateVertexDeclaration(elements, &decl),
+               "CreateVertexDeclaration", why) ||
+        !hr_ok(d->CreateDepthStencilSurface(width, height, D3DFMT_D24S8,
+                                            D3DMULTISAMPLE_NONE, 0, FALSE,
+                                            &depth, nullptr),
+               "CreateDepthStencilSurface", why) ||
+        !hr_ok(d->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+                                &white, nullptr),
+               "CreateTexture", why) ||
+        !fill_texture(
+            white.Get(), 0, 4,
+            [](std::byte* row, UINT) { std::memset(row, 0xff, 16); }, why)) {
+        return false;
+    }
+    ComPtr<IDirect3DSurface9> before;
+    (void)d->GetDepthStencilSurface(&before);
+    d->SetDepthStencilSurface(depth.Get());
+    const float tint[4] = {1.0F, 1.0F, 1.0F, 1.0F};
+    d->SetVertexDeclaration(decl.Get());
+    d->SetVertexShader(vs.Get());
+    d->SetPixelShader(nullptr);
+    d->SetPixelShaderConstantF(0, tint, 1);
+    d->SetTexture(0, white.Get());
+    d->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    ortho(d, static_cast<float>(width), static_cast<float>(height));
+    d->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
+             0xff000011U, 1.0F, 0);
+    d->SetRenderState(D3DRS_STENCILENABLE, TRUE);
+    d->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
+    d->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
+    d->SetRenderState(D3DRS_STENCILREF, 1);
+    d->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+    const auto left = quad(0.0F, 0.0F, static_cast<float>(width / 2),
+                           static_cast<float>(height), 0.5F, 0xffffffffU);
+    const auto full = quad(0.0F, 0.0F, static_cast<float>(width),
+                           static_cast<float>(height), 0.5F, 0xffffffffU);
+    bool passed = hr_ok(
+        d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, left.data(), sizeof(Vertex)),
+        "DrawPrimitiveUP mask", why);
+    d->SetRenderState(D3DRS_COLORWRITEENABLE, 0xf);
+    d->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+    d->SetPixelShader(ps.Get());
+    passed = passed && hr_ok(d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2,
+                                                full.data(), sizeof(Vertex)),
+                             "DrawPrimitiveUP", why);
+    ComPtr<IDirect3DSurface9> bb;
+    Image image;
+    passed = passed &&
+             hr_ok(d->GetRenderTarget(0, &bb), "GetRenderTarget", why) &&
+             read_back(d, bb.Get(), width, height, image, why);
+    for (std::size_t i = 0; passed && i < image.size(); ++i) {
+        const bool inside = i % width < width / 2;
+        if ((image[i] & 0xffffffU) != (inside ? 0xffffffU : 0x000011U)) {
+            why = "pixel " + std::to_string(i) + " " + std::to_string(image[i]);
+            passed = false;
+        }
+    }
+    d->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+    d->SetTexture(0, nullptr);
+    d->SetVertexShader(nullptr);
+    d->SetPixelShader(nullptr);
+    d->SetVertexDeclaration(nullptr);
+    d->SetDepthStencilSurface(before.Get());
+    return passed;
+}
+
 #if defined(_M_IX86)
 // x87 and SSE control words of this thread.
 struct FpuWords {
@@ -1935,7 +2193,7 @@ FpuPoints fpu_points(IDirect3D9* factory, HWND window, HWND preserve_window) {
 int main(int argc, char** argv) {
     bool warp = false;
     bool hardware = false;
-    bool run_bench = false;
+    bool run_bench = false, run_motion = false, fxc = false;
     std::filesystem::path cache;
     std::filesystem::path write_cache;
     std::filesystem::path dump;
@@ -1957,20 +2215,31 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--write-cache" && i + 1 < argc) {
             write_cache = argv[++i];
+        } else if (a == "--fxc") {
+            fxc = true;
+        } else if (a == "--motion") {
+            run_motion = true;
         } else if (a == "--bench") {
             run_bench = true;
         } else if (a == "--dump" && i + 1 < argc) {
             dump = argv[++i];
         }
     }
-    if (warp == hardware) {
+    if (warp == hardware ||
+        (fxc && (!warp || !cache.empty() || !write_cache.empty()))) {
         std::printf("usage: d3d9dev_gpu_test --warp|--hardware [--cache DIR] "
-                    "[--write-cache DIR] [--dump DIR]\n");
+                    "[--write-cache DIR] [--dump DIR] [--motion] [--fxc]\n");
         return 2;
     }
     std::shared_ptr<dev::ProgramSource> programs;
 #if TDUR_D3D9DEV_DXC
-    if (cache.empty()) {
+    if (fxc) {
+        auto compiler = sm2::FxcCompiler::load();
+        if (!compiler)
+            return 2;
+        programs = std::make_shared<CompiledSource<sm2::FxcCompiler>>(
+            std::move(*compiler), write_cache);
+    } else if (cache.empty()) {
         const auto dxc_dir = sm2::find_windows_kit_dxc();
         if (!dxc_dir) {
             std::printf("DXC unavailable, test skipped\n");
@@ -1981,10 +2250,13 @@ int main(int argc, char** argv) {
             std::printf("DXC failed (%s), test skipped\n", dxc.error().c_str());
             return 77;
         }
-        programs = std::make_shared<DxcSource>(std::move(*dxc), write_cache);
+        programs = std::make_shared<CompiledSource<sm2::DxcCompiler>>(
+            std::move(*dxc), write_cache);
     }
 #endif
     if (!programs) {
+        if (fxc)
+            return 77;
         if (cache.empty() || !dev::program_cache_present(cache)) {
             std::printf("no shader cache (--cache), test skipped\n");
             return 77;
@@ -2048,6 +2320,8 @@ int main(int argc, char** argv) {
     options.programs = programs;
     options.log = trial_log;
     options.presented = trial_presented;
+    options.overlay = trial_overlay;
+    options.pace = trial_pace;
     options.destroyed = trial_destroyed;
     options.capture_wanted = trial_capture_wanted;
     options.capture_ready = trial_capture_ready;
@@ -2350,10 +2624,13 @@ int main(int argc, char** argv) {
         device->ColorFill(bb.Get(), &box, 0xffc08040U);
         const bool read = read_back(device.Get(), bb.Get(), kWidth, kHeight,
                                     before_present, reason);
+        frame_order = {};
         capture_armed = true;
         captured.clear();
         check(SUCCEEDED(device->Present(nullptr, nullptr, nullptr, nullptr)),
               "Present with capture");
+        check(frame_order.captured && frame_order.waits == 1,
+              "capture completed before pacing");
         bool same = read && captured_width == kWidth &&
                     captured_height == kHeight &&
                     captured.size() == before_present.size();
@@ -2371,12 +2648,22 @@ int main(int argc, char** argv) {
                           1.0F, 0);
             device->Present(nullptr, nullptr, nullptr, nullptr);
         }
+        check(frame_order.ordered && frame_order.overlays == 301 &&
+                  frame_order.waits == 301,
+              "one overlay, one pacing call, one DXGI entry per frame");
         check(census_lines > lines_before,
               "d3d12-direct-census line after 256 presents");
         std::printf("census: %s\n", last_census.c_str());
         check(census_field(last_census, "frames") == 256 &&
                   census_field(last_census, "iv_p50_us") > 0,
               "census: 256 frames, median interval measured");
+        check(paired_interval.size() < 440 &&
+                  census_field(paired_interval, "block") ==
+                      census_field(last_census, "block") &&
+                  census_field(paired_interval, "p99_us") ==
+                      census_field(last_census, "iv_p99_us") &&
+                  census_field(paired_interval, "latency_us") >= 0,
+              "paired p99 interval for this census");
         check(census_field(last_census, "gpu_frames") > 0,
               "census: GPU time measured with timestamps");
     }
@@ -2392,7 +2679,7 @@ int main(int argc, char** argv) {
         check(w > 0.0 && o > 0.0, "benchmark ran on both devices");
     }
 
-    if (run_bench) {
+    if (run_bench || run_motion) {
         dev::DirectStats start, finish;
         dev::direct_device_stats(device.Get(), start);
         std::string detail;
@@ -2525,6 +2812,24 @@ int main(int argc, char** argv) {
         check(after.draws == before.draws + 1 &&
                   after.refusals == before.refusals,
               "released texture draw counted without rejection");
+        reason.clear();
+        const bool fixed = fixed_function_draw(device.Get(), 200, 150, reason);
+        check(fixed,
+              "fixed function: texture modulated to the pixel: " + reason);
+        dev::DirectStats last;
+        dev::direct_device_stats(device.Get(), last);
+        check(last.draws == after.draws + 2 && last.refusals == after.refusals,
+              "two fixed-function draws counted, no refusal");
+        reason.clear();
+        const bool object = private_object(device.Get(), reason);
+        check(object, "COM object as private data of a texture: " + reason);
+        reason.clear();
+        const bool masked = stencil_mask_draw(device.Get(), 200, 150, reason);
+        check(masked, "mask pass without a pixel program: " + reason);
+        dev::DirectStats end;
+        dev::direct_device_stats(device.Get(), end);
+        check(end.draws == last.draws + 2 && end.refusals == last.refusals,
+              "mask pass and draw counted, no refusal");
         // Presentation relay: one call per frame shown, `first` once per
         // cycle (creation, then each successful Reset) that showed a frame.
         std::printf("callback: %d calls, %d first frames, %llu presents, "
@@ -2651,7 +2956,8 @@ int main(int argc, char** argv) {
     }
 #endif
 #if TDUR_D3D9DEV_DXC
-    if (auto* source = dynamic_cast<DxcSource*>(programs.get())) {
+    if (auto* source =
+            dynamic_cast<CompiledSource<sm2::DxcCompiler>*>(programs.get())) {
         std::printf("shaders compiled by DXC: %d%s\n", source->compiled,
                     write_cache.empty() ? "" : " (cache written)");
     }

@@ -22,6 +22,7 @@
 #endif
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -689,6 +690,137 @@ void pso_cache(bool warp, ID3DBlob* vs, ID3DBlob* ps) {
     std::filesystem::remove_all(folder, error);
 }
 
+std::vector<std::byte> bytes_of(ID3DBlob* blob) {
+    const auto* data = static_cast<const std::byte*>(blob->GetBufferPointer());
+    return {data, data + blob->GetBufferSize()};
+}
+
+// Pipelines of an earlier session built ahead of the draws, without
+// the library of the driver.
+void warm_up(bool warp, ID3DBlob* vs, ID3DBlob* ps) {
+    const auto folder = work_folder(warp ? "warm-warp" : "warm-hardware");
+    const auto file = folder / "pipelines.bin";
+    auto device = need(core::CoreDevice::create({warp, false}), "warm device");
+    auto root =
+        need(core::create_d3d9_root_signature(device->device()), "warm root");
+    const auto identity = device->cache_identity(2, root.version);
+    const auto open = [&] {
+        return need(core::PsoCache::open(device->device(), file, identity),
+                    "warm cache");
+    };
+    core::PsoKey a;
+    a.vertex.sha256 = digest_of(vs);
+    a.pixel.sha256 = digest_of(ps);
+    a.state = simple_state();
+    auto b = a;
+    b.state.cull_mode = 2;
+    auto c = a;
+    c.pixel.sha256[0] ^= 1; // a program the source does not have
+    const auto vertex = bytes_of(vs);
+    const auto pixel = bytes_of(ps);
+    const auto get = [&](core::PsoCache& cache, const core::PsoKey& key) {
+        std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+        core::fill_pipeline_desc(key.state, root.object.Get(), vertex, pixel,
+                                 elements, desc);
+        return need(cache.get(key, desc), "warm pipeline");
+    };
+    const auto load =
+        [&](const core::PsoKey& key) -> std::optional<core::PsoPrograms> {
+        if (key.pixel.sha256 != a.pixel.sha256) {
+            return std::nullopt;
+        }
+        return core::PsoPrograms{vertex, pixel, {}};
+    };
+    const auto finished = [](core::PsoCache& cache) {
+        for (int i = 0; i < 2000 && !cache.warm_up_state().finished; ++i) {
+            Sleep(5);
+        }
+        return cache.warm_up_state();
+    };
+    {
+        auto cache = open();
+        cache->warm_up(root.object.Get(), load);
+        check(cache->warm_up_state().finished &&
+                  cache->warm_up_state().listed == 0,
+              "nothing to build ahead without a list");
+        (void)get(*cache, a);
+        (void)get(*cache, b);
+        (void)get(*cache, c);
+        (void)get(*cache, a);
+        check(need(cache->save(), "warm save"), "list written");
+        check(!need(cache->save(), "warm save again"), "nothing new to write");
+    }
+    std::error_code error;
+    std::filesystem::remove(file, error);
+    {
+        auto cache = open();
+        check(cache->state() == core::PsoCacheState::absent ||
+                  cache->state() == core::PsoCacheState::unsupported,
+              "library of the driver gone");
+        cache->warm_up(root.object.Get(), load);
+        const auto w = finished(*cache);
+        check(w.finished && w.listed == 3 && w.ready == 2 && w.skipped == 1 &&
+                  w.failed == 0,
+              "two pipelines built ahead, the third waits for its programs");
+        const auto before = cache->stats();
+        (void)get(*cache, b);
+        (void)get(*cache, a);
+        const auto after = cache->stats();
+        check(before.created == 2 && after.created == 2 &&
+                  after.memory_hits == before.memory_hits + 2,
+              "the draws find them ready");
+        (void)get(*cache, c);
+        check(cache->stats().created == 3, "the third built by its draw");
+        (void)need(cache->save(), "warm save of the second session");
+    }
+    std::filesystem::remove(file, error);
+    {
+        // The order of the last session: b, a, c. The loader holds b back:
+        // the draw of a goes its way, then the one of b waits for the thread
+        // or takes its place; either way each pipeline is built once.
+        std::vector<core::PsoName> order;
+        std::atomic<bool> hold{true};
+        auto cache = open();
+        cache->warm_up(root.object.Get(), [&](const core::PsoKey& key) {
+            order.push_back(core::pso_name(key));
+            for (int i = 0; i < 5000 && hold; ++i) {
+                Sleep(1); // bounded: a failed check must not hang the test
+            }
+            return load(key);
+        });
+        auto* own = get(*cache, a);
+        check(own != nullptr && cache->stats().created == 1,
+              "a draw does not wait for the pipeline of another");
+        hold = false;
+        auto* shared = get(*cache, b);
+        const auto w = finished(*cache);
+        check(shared == get(*cache, b) && cache->stats().created == 2 &&
+                  w.ready + w.skipped == 3 && w.failed == 0,
+              "a pipeline asked for while it is built is built once");
+        check(order.size() == 3 && order[0] == core::pso_name(b) &&
+                  order[1] == core::pso_name(a) &&
+                  order[2] == core::pso_name(c),
+              "list in the order of the last session");
+    }
+    {
+        // Closing during the warm-up waits for one pipeline at most.
+        std::atomic<int> loads{0};
+        auto cache = open();
+        cache->warm_up(root.object.Get(), [&](const core::PsoKey& key) {
+            ++loads;
+            Sleep(200);
+            return load(key);
+        });
+        while (loads == 0) {
+            Sleep(1);
+        }
+        cache.reset();
+        check(loads < 3, "warm-up ended with its cache");
+    }
+    std::filesystem::remove_all(folder, error);
+}
+
 void swap_chain(core::CoreDevice& device, const core::RootSignature&) {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls{};
@@ -735,6 +867,10 @@ void swap_chain(core::CoreDevice& device, const core::RootSignature&) {
         int timeouts = 0;
         int occluded = 0;
         bool presents_ok = true;
+        UINT start_count = 0;
+        check(SUCCEEDED(chain->object()->GetLastPresentCount(&start_count)),
+              "DXGI count before full-frame presentation");
+        UINT shown = 0;
         std::array<bool, 3> seen{};
         for (int frame = 0; frame < 12; ++frame) {
             if (chain->wait_frame(500) == WAIT_TIMEOUT) {
@@ -761,8 +897,14 @@ void swap_chain(core::CoreDevice& device, const core::RootSignature&) {
                 std::cerr << core::describe(presented.error()) << '\n';
             } else if (*presented == DXGI_STATUS_OCCLUDED) {
                 ++occluded;
+            } else if (*presented == S_OK) {
+                ++shown;
             }
         }
+        UINT end_count = 0;
+        check(SUCCEEDED(chain->object()->GetLastPresentCount(&end_count)) &&
+                  shown && end_count - start_count == shown,
+              "one DXGI presentation per accepted frame");
         need(device.wait_idle(), "idle before resize");
         need(chain->resize(200, 150), "resize");
         chain->object()->GetDesc1(&desc);
@@ -1126,6 +1268,7 @@ int main(int argc, char** argv) {
             std::filesystem::remove_all(folder, error);
         }
         pso_cache(warp, vs.Get(), ps.Get());
+        warm_up(warp, vs.Get(), ps.Get());
         swap_chain(device, root);
 #if TDUR_D3D12CORE_DXC
         sm2_chain(device, root);

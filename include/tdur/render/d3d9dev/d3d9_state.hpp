@@ -19,6 +19,7 @@
 #include "tdur/render/d3d9sm2/sm2_hlsl.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -71,9 +72,17 @@ struct FormatInfo {
                                                      const RECT* rect);
 
 // D3DDECLTYPE to an input-assembler format that gives the shader the same
-// float4 as D3D9. UBYTE4, SHORT2, SHORT4, UDEC3, DEC3N have no such format
-// (D3D9 converts them to unnormalised floats): nullopt.
+// float4 as D3D9. UBYTE4, SHORT2, SHORT4 and UDEC3 (unnormalised floats in
+// D3D9) and DEC3N (no signed ten-bit format in D3D12) have none: nullopt.
 [[nodiscard]] std::optional<DXGI_FORMAT> vertex_format(BYTE decl_type);
+
+// Types the device converts itself, one float4 per vertex, before the input
+// assembler: UBYTE4, SHORT2, SHORT4, DEC3N. UDEC3 stays refused.
+[[nodiscard]] bool converted_vertex_type(BYTE decl_type);
+// One value of such a type (eight bytes for SHORT4, four for the others).
+// DEC3N: (x, y, z) / 511 bounded at -1, w = 1.
+[[nodiscard]] std::array<float, 4> convert_vertex_value(const std::byte* value,
+                                                        BYTE decl_type);
 
 // Vertex declaration of an FVF code (position, normal, colours, texture
 // coordinates). Blend weights, point size and texture formats other than
@@ -167,5 +176,44 @@ struct DrawShape {
                                                   std::uint32_t primitives);
 // Indices of a triangle fan of `primitives` triangles as a list.
 void fan_indices(std::uint32_t primitives, std::uint16_t* out);
+
+// Fixed-function draws. One form is drawn: a transformed or an
+// untransformed position with a diffuse colour and one texture, stage 0
+// modulating the texture by the diffuse colour, stage 1 off, no lighting,
+// no fog, no clip plane. Any other state is refused by name.
+using StageStates = std::array<std::array<DWORD, 33>, 8>;
+struct FixedFunction {
+    bool transformed = false; // D3DDECLUSAGE_POSITIONT
+};
+[[nodiscard]] std::expected<FixedFunction, std::string>
+fixed_function(const RenderStates& states, const StageStates& stages,
+               std::span<const D3DVERTEXELEMENT9> elements, bool textured);
+
+// A vertex program without pixel program is drawn when the fixed pixel stage
+// cannot show: no colour written on the only target, no alpha test. The game
+// makes such stencil passes in its cockpits.
+[[nodiscard]] bool depth_only(const RenderStates& states, bool one_target);
+
+// Refusal of any other draw with one program only: which one, and the states
+// that say what such a draw writes.
+[[nodiscard]] std::string half_program(bool vertex, const RenderStates& states,
+                                       DWORD fvf);
+
+// Constants of the fixed vertex programs (register b0).
+struct FixedVertexConstants {
+    // World * view * projection, in rows (D3D9 row vectors).
+    std::array<std::array<float, 4>, 4> transform{};
+    std::array<float, 4> viewport{}; // x, y, 2 / width, 2 / height
+    std::array<float, 4> depth{};    // MinZ, 1 / (MaxZ - MinZ), unused
+};
+static_assert(sizeof(FixedVertexConstants) == 96);
+[[nodiscard]] FixedVertexConstants
+fixed_vertex_constants(const D3DMATRIX& world, const D3DMATRIX& view,
+                       const D3DMATRIX& projection,
+                       const D3DVIEWPORT9& viewport);
+
+// HLSL of the fixed programs: vsTransformed, vsPosition, psModulate
+// (D3D9_ALPHA_TEST 0 or 1). Same fixed state (b2) as the translated ones.
+extern const char kFixedFunctionHlsl[];
 
 } // namespace tdur::render::d3d9dev

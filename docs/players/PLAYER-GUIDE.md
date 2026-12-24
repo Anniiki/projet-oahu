@@ -33,9 +33,22 @@ To find the installed folder, paste `%LOCALAPPDATA%\ProjetOahu` into the File Ex
 
 In the installed ProjetOahu folder, open `joueur\documents\Test Drive Unlimited\savegame` to find your preview saves. Your regular saves stay in Documents under `Test Drive Unlimited\savegame`. See the [FAQ](FAQ.md) if progress appears to be missing.
 
+### Frame cap and performance panel
+
+In **Graphics** > **Frame cap**, choose your screen's rate, **VRR display: just below its rate** for G-SYNC, FreeSync or Adaptive-Sync screens, a preset from 60 to 240, or no cap.
+
+In game, press **F9** to show, change or hide the performance panel. It shows the frame rate, the time of each frame, the video memory by use and what limits the speed. **Shift+F9** saves a text report on your PC. Nothing is sent.
+
+### Trials
+
+Both are off by default, and you can turn them off again at any time.
+
+- **Graphics** > **Direct D3D12 rendering (trial)** draws the game with our own code. The first start prepares it from your copy of the game, for about a minute and a half. If that fails, the game starts with the usual rendering.
+- **Gameplay** > **64-bit version (trial)** opens the game we are rebuilding: free drive on a copy of your profile, with nothing saved.
+
 ## 3. Use a controller
 
-The default button layout follows the Xbox 360 controller. We still need to check PlayStation controllers and their button icons in the game.
+The default button layout follows the Xbox 360 controller. Choose **Modern** or **Xbox 360 (HD)** icons in **Controls** > **Button icons**. We still need to check PlayStation controllers and their button icons in the game.
 
 In the launcher, try these buttons on an Xbox controller. Press **A** to select, **B** to go back, **LB** or **RB** to switch pages and **Start** to play. You can also use the keyboard or mouse.
 

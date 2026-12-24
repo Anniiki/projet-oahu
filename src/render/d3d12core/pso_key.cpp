@@ -3,6 +3,7 @@
 
 #include "tdur/render/d3d12core/pso_key.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <system_error>
@@ -18,6 +19,10 @@ constexpr std::uint64_t kFnvOffset = 0xcbf29ce484222325ULL;
 constexpr std::uint64_t kFnvOffsetHigh = 0x84222325cbf29ce4ULL;
 constexpr std::array<char, 8> kCacheMagic{'T', 'D', 'U', 'R',
                                           'P', 'S', 'O', '1'};
+constexpr std::array<char, 8> kKeyListMagic{'T', 'D', 'U', 'R',
+                                            'K', 'E', 'Y', '1'};
+constexpr std::size_t kKeyListHeaderSize = 8 + 4 + 4 + 8;
+constexpr std::uint32_t kPsoKeyMagic = 0x4b4f5350U; // "PSOK"
 constexpr std::size_t kCacheHeaderSize = 8 + 4 + 4 * 4 + 8 + 4 * 3 + 8 + 8;
 
 class Writer {
@@ -38,16 +43,44 @@ class Writer {
             u8(static_cast<std::uint8_t>(v >> (8 * i)));
         }
     }
-    void program(const ProgramRef& p) {
-        for (auto b : p.sha256) {
-            u8(b);
+    std::vector<std::byte> bytes;
+};
+
+// Bytes of a key into the memory of the caller: one of these per change of
+// pipeline state, several thousand per frame.
+class KeyWriter {
+  public:
+    explicit KeyWriter(std::span<std::byte> out) : out_(out) {}
+    void u8(std::uint8_t v) {
+        if (at_ < out_.size()) {
+            out_[at_] = std::byte{v};
         }
+        ++at_;
+    }
+    void u16(std::uint16_t v) {
+        u8(static_cast<std::uint8_t>(v));
+        u8(static_cast<std::uint8_t>(v >> 8));
+    }
+    void u32(std::uint32_t v) {
+        u16(static_cast<std::uint16_t>(v));
+        u16(static_cast<std::uint16_t>(v >> 16));
+    }
+    void program(const ProgramRef& p) {
+        if (at_ <= out_.size() && out_.size() - at_ >= p.sha256.size()) {
+            std::memcpy(out_.data() + at_, p.sha256.data(), p.sha256.size());
+        }
+        at_ += p.sha256.size();
         u8(static_cast<std::uint8_t>(std::uint8_t(p.variant) |
                                      (p.shadow_mask ? 0x80 : 0)));
-        if (p.shadow_mask)
+        if (p.shadow_mask) {
             u16(p.shadow_mask);
+        }
     }
-    std::vector<std::byte> bytes;
+    [[nodiscard]] std::size_t size() const { return at_; }
+
+  private:
+    std::span<std::byte> out_;
+    std::size_t at_ = 0;
 };
 
 std::uint32_t read32(std::span<const std::byte> s, std::size_t at) {
@@ -73,6 +106,47 @@ void write_identity(Writer& w, const PsoCacheIdentity& id) {
     w.u32(id.translator_version);
     w.u32(id.root_signature_version);
 }
+
+// Bounded reader of `decode_pso_key`: past the end, it reads zeros and says so.
+class Reader {
+  public:
+    explicit Reader(std::span<const std::byte> bytes) : bytes_(bytes) {}
+    std::uint8_t u8() {
+        if (at_ >= bytes_.size()) {
+            overrun_ = true;
+            return 0;
+        }
+        return std::to_integer<std::uint8_t>(bytes_[at_++]);
+    }
+    std::uint16_t u16() {
+        const std::uint16_t low = u8();
+        return static_cast<std::uint16_t>(low | (std::uint16_t{u8()} << 8));
+    }
+    std::uint32_t u32() {
+        const std::uint32_t low = u16();
+        return low | (std::uint32_t{u16()} << 16);
+    }
+    ProgramRef program() {
+        ProgramRef p;
+        for (auto& b : p.sha256) {
+            b = u8();
+        }
+        const auto v = u8();
+        p.variant = static_cast<ProgramVariant>(v & 0x7f);
+        if ((v & 0x80) != 0) {
+            p.shadow_mask = u16();
+        }
+        return p;
+    }
+    [[nodiscard]] bool done() const {
+        return !overrun_ && at_ == bytes_.size();
+    }
+
+  private:
+    std::span<const std::byte> bytes_;
+    std::size_t at_ = 0;
+    bool overrun_ = false;
+};
 
 int hex_digit(char c) {
     if (c >= '0' && c <= '9') {
@@ -131,7 +205,7 @@ std::filesystem::path dxil_cache_path(const std::filesystem::path& root,
             suffix);
 }
 
-bool dxil_container_valid(std::span<const std::byte> blob) {
+static bool valid_container(std::span<const std::byte> blob, bool legacy) {
     constexpr std::size_t kHeader = 32;
     if (blob.size() < kHeader || std::memcmp(blob.data(), "DXBC", 4) != 0) {
         return false;
@@ -146,7 +220,7 @@ bool dxil_container_valid(std::span<const std::byte> blob) {
         parts > (blob.size() - kHeader) / 4) {
         return false;
     }
-    bool dxil = false;
+    bool dxil = false, sm51 = false;
     for (std::uint32_t p = 0; p < parts; ++p) {
         const std::size_t at = read32(blob, kHeader + 4 * std::size_t{p});
         if (at < kHeader || at > blob.size() || blob.size() - at < 8) {
@@ -157,13 +231,36 @@ bool dxil_container_valid(std::span<const std::byte> blob) {
             return false;
         }
         dxil = dxil || std::memcmp(blob.data() + at, "DXIL", 4) == 0;
+        if (legacy && std::memcmp(blob.data() + at, "SHEX", 4) == 0) {
+            if (sm51 || at < kHeader + 4 * size_t(parts) || part_size < 12 ||
+                part_size % 4 != 0 || read32(blob, at + 12) != part_size / 4)
+                return false;
+            const auto version = read32(blob, at + 8);
+            if ((version & 0xffff) != 0x51 || (version >> 16) > 2)
+                return false;
+            sm51 = true;
+        }
     }
-    return dxil;
+    return legacy ? sm51 && !dxil : dxil;
+}
+
+bool dxil_container_valid(std::span<const std::byte> blob) {
+    return valid_container(blob, false);
+}
+bool sm51_container_valid(std::span<const std::byte> blob) {
+    return valid_container(blob, true);
 }
 
 std::vector<std::byte> encode_pso_key(const PsoKey& key) {
-    Writer w;
-    w.u32(0x4b4f5350U); // "PSOK", layout of this encoding
+    // Fixed fields below 192 bytes, then seven per element.
+    std::vector<std::byte> bytes(192 + 7 * key.state.elements.size());
+    bytes.resize(encode_pso_key(key, bytes));
+    return bytes;
+}
+
+std::size_t encode_pso_key(const PsoKey& key, std::span<std::byte> out) {
+    KeyWriter w(out);
+    w.u32(kPsoKeyMagic); // layout of this encoding
     w.u32(key.translator_version);
     w.program(key.vertex);
     w.program(key.pixel);
@@ -211,7 +308,137 @@ std::vector<std::byte> encode_pso_key(const PsoKey& key) {
     w.u16(s.depth_format);
     w.u8(s.sample_count);
     w.u8(s.sample_quality);
+    return w.size() <= out.size() ? w.size() : 0;
+}
+
+std::optional<PsoKey> decode_pso_key(std::span<const std::byte> bytes) {
+    constexpr std::uint32_t kMaxElements = 32; // of a D3D12 input layout
+    constexpr std::uint8_t kUsages = 14;       // names of the translator
+    Reader r(bytes);
+    if (r.u32() != kPsoKeyMagic) {
+        return std::nullopt;
+    }
+    PsoKey key;
+    key.translator_version = r.u32();
+    key.vertex = r.program();
+    key.pixel = r.program();
+    auto& s = key.state;
+    const auto count = r.u32();
+    if (key.vertex.variant > ProgramVariant::sprite ||
+        key.pixel.variant > ProgramVariant::sprite || count > kMaxElements) {
+        return std::nullopt;
+    }
+    s.elements.resize(count);
+    for (auto& e : s.elements) {
+        e.usage = r.u8();
+        e.usage_index = r.u8();
+        e.stream = r.u8();
+        e.format = r.u8();
+        e.offset = r.u16();
+        e.per_instance = r.u8();
+        if (e.usage >= kUsages) {
+            return std::nullopt;
+        }
+    }
+    s.topology_type = r.u8();
+    s.cull_mode = r.u8();
+    s.fill_mode = r.u8();
+    s.front_ccw = r.u8();
+    s.depth_bias = static_cast<std::int32_t>(r.u32());
+    s.slope_scaled_depth_bias = std::bit_cast<float>(r.u32());
+    s.depth_enable = r.u8();
+    s.depth_write = r.u8();
+    s.depth_func = r.u8();
+    s.stencil_enable = r.u8();
+    s.stencil_read_mask = r.u8();
+    s.stencil_write_mask = r.u8();
+    for (auto& v : s.stencil_front) {
+        v = r.u8();
+    }
+    for (auto& v : s.stencil_back) {
+        v = r.u8();
+    }
+    s.blend_enable = r.u8();
+    s.src_blend = r.u8();
+    s.dest_blend = r.u8();
+    s.blend_op = r.u8();
+    s.src_blend_alpha = r.u8();
+    s.dest_blend_alpha = r.u8();
+    s.blend_op_alpha = r.u8();
+    s.write_mask = r.u8();
+    s.alpha_to_coverage = r.u8();
+    s.render_target_count = r.u8();
+    for (auto& f : s.render_target_formats) {
+        f = r.u16();
+    }
+    s.depth_format = r.u16();
+    s.sample_count = r.u8();
+    s.sample_quality = r.u8();
+    if (!r.done() || s.render_target_count > s.render_target_formats.size()) {
+        return std::nullopt;
+    }
+    // One encoding per key: a shadow mask of zero written long is refused.
+    const auto again = encode_pso_key(key);
+    if (again.size() != bytes.size() ||
+        std::memcmp(again.data(), bytes.data(), again.size()) != 0) {
+        return std::nullopt;
+    }
+    return key;
+}
+
+std::vector<std::byte>
+encode_key_list(std::span<const std::vector<std::byte>> keys) {
+    keys = keys.first(std::min(keys.size(), kMaxListedKeys));
+    Writer body;
+    for (const auto& key : keys) {
+        body.u32(static_cast<std::uint32_t>(key.size()));
+        body.bytes.insert(body.bytes.end(), key.begin(), key.end());
+    }
+    Writer w;
+    for (char c : kKeyListMagic) {
+        w.u8(static_cast<std::uint8_t>(c));
+    }
+    w.u32(kPsoKeyListVersion);
+    w.u32(static_cast<std::uint32_t>(keys.size()));
+    w.u64(fnv1a64(body.bytes, kFnvOffset));
+    w.bytes.insert(w.bytes.end(), body.bytes.begin(), body.bytes.end());
     return std::move(w.bytes);
+}
+
+std::expected<std::vector<std::vector<std::byte>>, CacheFileRefusal>
+decode_key_list(std::span<const std::byte> file) {
+    if (file.size() < kKeyListHeaderSize) {
+        return std::unexpected(CacheFileRefusal::truncated);
+    }
+    if (std::memcmp(file.data(), kKeyListMagic.data(), kKeyListMagic.size()) !=
+        0) {
+        return std::unexpected(CacheFileRefusal::magic);
+    }
+    if (read32(file, 8) != kPsoKeyListVersion) {
+        return std::unexpected(CacheFileRefusal::format_version);
+    }
+    const auto count = read32(file, 12);
+    auto body = file.subspan(kKeyListHeaderSize);
+    if (fnv1a64(body, kFnvOffset) != read64(file, 16)) {
+        return std::unexpected(CacheFileRefusal::checksum);
+    }
+    if (count > kMaxListedKeys) {
+        return std::unexpected(CacheFileRefusal::truncated);
+    }
+    std::vector<std::vector<std::byte>> keys;
+    keys.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (body.size() < 4 || read32(body, 0) > body.size() - 4) {
+            return std::unexpected(CacheFileRefusal::truncated);
+        }
+        const auto key = body.subspan(4, read32(body, 0));
+        keys.emplace_back(key.begin(), key.end());
+        body = body.subspan(4 + key.size());
+    }
+    if (!body.empty()) {
+        return std::unexpected(CacheFileRefusal::truncated);
+    }
+    return keys;
 }
 
 std::uint64_t fnv1a64(std::span<const std::byte> bytes, std::uint64_t offset) {

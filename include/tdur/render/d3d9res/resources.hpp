@@ -24,6 +24,7 @@
 #include <expected>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace tdur::render::d3d9res {
@@ -97,6 +98,11 @@ struct ResourcePolicy {
     // MANAGED textures keep no permanent CPU copy; a lock of a level written
     // on the GPU reads it back synchronously (counted).
     bool managed_textures_without_copy = false;
+    // A static DEFAULT buffer locked for writing a second time after
+    // it was written keeps a CPU copy from then on, read back once, so that
+    // later locks no longer wait for the GPU (nothing on the GPU writes a
+    // D3D9 buffer). Bytes of these copies at most; 0: none.
+    std::uint64_t kept_buffer_bytes = 0;
 };
 
 enum class TextureKind : std::uint8_t { surface, texture, cube, volume };
@@ -147,6 +153,8 @@ struct ResourceStats {
     std::uint64_t readbacks = 0;
     std::uint64_t readback_bytes = 0;
     std::uint64_t readback_wait_us = 0;
+    std::uint64_t buffers_kept = 0;      // copies of kept_buffer_bytes
+    std::uint64_t buffer_bytes_kept = 0; // now
     std::uint64_t renames = 0;
     std::uint64_t rename_copies = 0;
     std::uint64_t pool_waits = 0;
@@ -156,6 +164,19 @@ struct ResourceStats {
     std::uint64_t resets = 0;
     std::uint64_t video_bytes = 0; // D3D12 DEFAULT resources alive
     std::uint64_t video_peak = 0;
+};
+
+// One kind of resource read back from the GPU, with the time the caller
+// waited (it names what the game reads at each frame).
+struct ReadbackSite {
+    bool texture = false;
+    std::uint32_t width = 0; // of the box; bytes of a buffer
+    std::uint32_t height = 0;
+    std::uint32_t format = 0;
+    std::uint32_t usage = 0;
+    std::uint32_t pool = 0;
+    std::uint64_t count = 0; // since the last take_readback_sites
+    std::uint64_t wait_us = 0;
 };
 
 class ResourceManager;
@@ -283,18 +304,25 @@ class Buffer {
   private:
     friend class ResourceManager;
     enum class Storage { cpu, dynamic, gpu };
+    // Takes the CPU copy of `ResourcePolicy::kept_buffer_bytes` when it is due
+    // and fits; without it, a lock reads its own range back.
+    void keep_copy();
     Buffer(ResourceManager& owner, const BufferDesc& desc, Storage storage);
 
     ResourceManager* owner_ = nullptr;
     BufferDesc desc_;
     Storage storage_ = Storage::gpu;
     ComPtr<ID3D12Resource> resource_;
+    D3D12_GPU_VIRTUAL_ADDRESS gpu_ = 0; // of resource_, asked for once
     SubresourceStates states_{1, true};
     std::unique_ptr<std::byte[]> cpu_; // shadow or CPU-only storage
     PoolBlock block_;
     bool has_block_ = false;
     bool has_shadow_ = false;
     bool written_ = false;
+    bool kept_ = false;        // copy counted in kept_buffer_bytes
+    bool relocked_ = false;    // already read back for a writing lock
+    bool keep_failed_ = false; // no memory for the copy: not tried again
     std::uint64_t last_use_ = 0;
     std::uint32_t lock_depth_ = 0;
     std::uint32_t lock_offset_ = 0;
@@ -371,6 +399,11 @@ class ResourceManager {
     [[nodiscard]] ResResult<void> reset();
 
     [[nodiscard]] const ResourceStats& stats() const { return stats_; }
+    // Kinds read since the last call, at most 64; the readbacks of any
+    // other are only in stats().
+    [[nodiscard]] std::vector<ReadbackSite> take_readback_sites() {
+        return std::exchange(readback_sites_, {});
+    }
     [[nodiscard]] const RefusalCounts& refusals() const { return refusals_; }
     [[nodiscard]] const AddressLedger& ledger() const { return ledger_; }
     [[nodiscard]] const ResourcePolicy& policy() const { return policy_; }
@@ -448,7 +481,9 @@ class ResourceManager {
     std::vector<D3D12_RESOURCE_BARRIER> barriers_;
     std::vector<Transition> scratch_transitions_;
     std::unordered_map<int, D3D12_FEATURE_DATA_FORMAT_SUPPORT> caps_;
+    void note_readback(const ReadbackSite& site, std::uint64_t wait_us);
     ResourceStats stats_;
+    std::vector<ReadbackSite> readback_sites_;
     RefusalCounts refusals_;
     AddressLedger ledger_;
     std::uint64_t live_default_ = 0;

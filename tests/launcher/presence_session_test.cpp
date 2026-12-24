@@ -304,6 +304,16 @@ void shown_state() {
     const auto activity = activity_for(shown, Language::french, 1);
     expect(activity.details == "Conduite libre" && activity.state == "SLK 55",
            "shown: free ride and the car, in French");
+    expect(
+        activity_for(shown, Language::spanish, 1).details == "Carrera libre" &&
+            activity_for(shown, Language::italian, 1).details == "Free ride" &&
+            activity_for(shown, Language::german, 1).details == "Freie Fahrt" &&
+            activity_for(shown, Language::russian, 1).details ==
+                "Свободная езда" &&
+            activity_for(shown, static_cast<Language>(99), 1).details ==
+                "Free ride",
+        "shown: free ride in Spanish, Italian, German, Russian and "
+        "fallback");
     expect(presence_state(driving, 999).mode == kUnknownMode,
            "shown: a state of another process is never believed");
     expect(presence_state(std::nullopt, 1234).mode == kUnknownMode,

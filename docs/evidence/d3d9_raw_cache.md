@@ -6,7 +6,7 @@ This change concerns the project's device. It reconstructs no game routines.
 
 ## Lifetime
 
-UBYTE4, SHORT2 and SHORT4 elements are read as integers and expanded to four floats. Each buffer has its own revision. A successful write lock, even a partial one, increments it and destroys all entries. Flags use the resource's decoding rules. No entry is served during any lock, including read-only locks. Read-only access preserves the revision.
+UBYTE4, SHORT2 and SHORT4 elements are read as integers and expanded to four floats without normalisation. DEC3N is normalised: three signed ten-bit fields divided by 511, with w at 1. The field -512 is bounded to -1 as in the SNORM formats of D3D12 (declared policy, 0.002 away from the published formula). Each buffer has its own revision. A successful write lock, even a partial one, increments it and destroys all entries. Flags use the resource's decoding rules. No entry is served during any lock, including read-only locks. Read-only access preserves the revision.
 
 Within a revision, byte offset (stream plus element), stride and type identify a converted stream. Only static buffers without a host copy retain a CPU copy shared across elements. Dynamic or managed buffers already provide host access. First access to a written static buffer may wait for the GPU. Application locks remain independent. UP draws retain their transient lifetime.
 

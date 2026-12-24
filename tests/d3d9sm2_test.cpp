@@ -174,8 +174,8 @@ void test_textured_pixel() {
     check(contains(t.hlsl, "r0.xyz = (saturate((r0 * i.d0))).xyz;"),
           "saturate and mask");
     check(contains(t.hlsl, "SampleCmpLevelZero"), "shadow variant present");
-    check(contains(t.hlsl, "#define D3D9_SHADOW_SAMPLERS 0"),
-          "shadow variant off by default");
+    check(contains(t.hlsl, "#ifdef D3D9_SHADOW_SLOT_0"),
+          "shadow variant per slot");
     check(contains(t.hlsl, "d3d9_alpha_pass(o_c0.a)"), "alpha test");
     check(contains(t.hlsl, "#define D3D9_ALPHA_TEST 0"),
           "alpha test off by default");

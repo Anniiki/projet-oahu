@@ -341,6 +341,93 @@ void keys() {
     check(all_differ, "each of 24 key edits changes the name");
 }
 
+void key_list() {
+    core::PsoKey key;
+    key.translator_version = 2;
+    key.vertex.sha256[3] = 7;
+    key.vertex.variant = core::ProgramVariant::clip;
+    key.pixel.sha256[31] = 9;
+    key.pixel.shadow_mask = 0x24;
+    key.state.elements = {{0, 0, 0, 6, 0, 0, 0}, {5, 1, 1, 16, 12, 1, 0}};
+    key.state.depth_bias = -3;
+    key.state.slope_scaled_depth_bias = 1.5F;
+    key.state.render_target_formats = {28, 10, 0, 0};
+    key.state.render_target_count = 2;
+    key.state.depth_format = 45;
+    const auto bytes = core::encode_pso_key(key);
+    const auto back = core::decode_pso_key(bytes);
+    check(back && core::encode_pso_key(*back) == bytes &&
+              core::pso_name(*back) == core::pso_name(key) &&
+              back->pixel.shadow_mask == 0x24 &&
+              back->state.elements.size() == 2 && back->state.depth_bias == -3,
+          "key read back from its bytes");
+    // The names on the disks of the players: they must never move.
+    check(core::fnv1a64(bytes, 0xcbf29ce484222325ULL) == 0xdb737444934a2400ULL,
+          "bytes of a known key unchanged");
+    std::vector<std::byte> room(bytes.size() + 5, std::byte{0xab});
+    check(core::encode_pso_key(key, room) == bytes.size() &&
+              std::equal(bytes.begin(), bytes.end(), room.begin()) &&
+              room[bytes.size()] == std::byte{0xab},
+          "key written into given memory");
+    bool short_refused = true;
+    for (std::size_t n = 0; n < bytes.size(); ++n) {
+        std::vector<std::byte> tight(n);
+        short_refused = short_refused && core::encode_pso_key(key, tight) == 0;
+    }
+    check(short_refused, "key refused by memory too short for it");
+    bool refused = true;
+    for (std::size_t n = 0; n < bytes.size(); ++n) {
+        refused = refused && !core::decode_pso_key({bytes.data(), n});
+    }
+    auto longer = bytes;
+    longer.push_back(std::byte{0});
+    check(refused && !core::decode_pso_key(longer),
+          "key of any other length refused");
+    // Offsets: magic 4, version 4, vertex 33, pixel 35, element count.
+    auto bad = bytes;
+    bad[76] = std::byte{33};
+    check(!core::decode_pso_key(bad), "more than 32 elements refused");
+    bad = bytes;
+    bad[80] = std::byte{14};
+    check(!core::decode_pso_key(bad), "unknown element usage refused");
+    bad = bytes;
+    bad[40] = std::byte{4};
+    check(!core::decode_pso_key(bad), "unknown program variant refused");
+    bad = bytes;
+    bad[bytes.size() - 13] = std::byte{5}; // before 4 formats, depth, samples
+    check(!core::decode_pso_key(bad), "more than four targets refused");
+
+    const std::vector<std::vector<std::byte>> keys{bytes, longer};
+    const auto file = core::encode_key_list(keys);
+    const auto read = core::decode_key_list(file);
+    check(read && *read == keys, "key list round trip");
+    check(core::decode_key_list(core::encode_key_list({})).has_value(),
+          "empty key list accepted");
+    const auto refusal = [](const std::vector<std::byte>& f) {
+        const auto r = core::decode_key_list(f);
+        return r ? std::string("accepted")
+                 : std::string(core::cache_file_refusal_name(r.error()));
+    };
+    bool named = refusal({file.begin(), file.begin() + 23}) == "truncated" &&
+                 refusal({file.begin(), file.end() - 1}) == "checksum";
+    bad = file;
+    bad[0] = std::byte{'X'};
+    named = named && refusal(bad) == "magic";
+    bad = file;
+    bad[8] = std::byte{9};
+    named = named && refusal(bad) == "format version";
+    bad = file;
+    bad[12] = std::byte{1};
+    named = named && refusal(bad) == "truncated";
+    bad[12] = std::byte{3};
+    named = named && refusal(bad) == "truncated";
+    check(named, "altered key list refused by name");
+    const std::vector<std::vector<std::byte>> many(core::kMaxListedKeys + 5,
+                                                   bytes);
+    const auto capped = core::decode_key_list(core::encode_key_list(many));
+    check(capped && capped->size() == core::kMaxListedKeys, "key list bounded");
+}
+
 void cache_file() {
     core::PsoCacheIdentity id{0x10de, 0x2684, 0x1, 0xa1, 0x0020001e000d4567ULL,
                               32,     2,      0x11};
@@ -411,6 +498,26 @@ std::vector<std::byte> container(bool digest, bool dxil_part) {
 }
 
 void dxil_containers() {
+    auto legacy = container(true, false);
+    legacy.resize(56);
+    auto word = [&](size_t offset, uint32_t v) {
+        std::memcpy(legacy.data() + offset, &v, 4);
+    };
+    word(24, 56);
+    std::memcpy(legacy.data() + 36, "SHEX", 4);
+    word(40, 12);
+    word(44, 0x10051);
+    word(48, 3);
+    check(core::sm51_container_valid(legacy) &&
+              !core::dxil_container_valid(legacy),
+          "separate shader models");
+    word(48, 4);
+    check(!core::sm51_container_valid(legacy), "shader token count overrun");
+    word(48, 3);
+    word(44, 0x30051);
+    check(!core::sm51_container_valid(legacy), "unknown stage");
+    word(44, 0x50);
+    check(!core::sm51_container_valid(legacy), "wrong shader model");
     check(core::dxil_container_valid(container(true, true)),
           "synthetic signed DXIL container accepted");
     check(!core::dxil_container_valid(container(false, true)),
@@ -456,6 +563,7 @@ int main() {
     dynamic_versions();
     constant_shadow();
     keys();
+    key_list();
     cache_file();
     dxil_containers();
     locations();

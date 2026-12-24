@@ -83,30 +83,62 @@ bool safe_car_file(std::string_view file) {
     return true;
 }
 
-// The commercial names of the cars, from the copy of the game that runs: the
-// folder of its program. Its texts in the status's language first.
-std::optional<CarNames>
-names_of_game(HANDLE process, presence::Language language, std::string& why) {
+// The folder of the program of an opened process, on a fixed local disk.
+std::optional<std::filesystem::path> program_folder(HANDLE process,
+                                                    std::string& why) {
     wchar_t image[1024]{};
     DWORD length = 1024;
     if (!QueryFullProcessImageNameW(process, 0, image, &length)) {
         why = std::format("the game's program not named ({})", GetLastError());
         return std::nullopt;
     }
-    const auto folder =
+    auto folder =
         std::filesystem::path(std::wstring(image, length)).parent_path();
     if (!is_local_absolute(folder)) {
         why = "the game's folder is not on a fixed local disk";
         return std::nullopt;
     }
-    // The texts in the status's language, else in the other one.
-    const std::string_view french[] = {"fr", "us"};
-    const std::string_view english[] = {"us", "fr"};
-    return CarNames::load(folder,
-                          language == presence::Language::french
-                              ? std::span<const std::string_view>(french)
-                              : std::span<const std::string_view>(english),
-                          why);
+    return folder;
+}
+
+// The commercial names of the cars, from a copy of the game. Its
+// texts in the status's language first.
+std::optional<CarNames> names_in(const std::filesystem::path& folder,
+                                 presence::Language language,
+                                 std::string& why) {
+    // The texts in the status's language when the game has a bank for it,
+    // else English then French (PC 1.66 A has no Russian bank).
+    static constexpr std::string_view kFrench[] = {"fr", "us"};
+    static constexpr std::string_view kEnglish[] = {"us", "fr"};
+    static constexpr std::string_view kSpanish[] = {"sp", "us", "fr"};
+    static constexpr std::string_view kItalian[] = {"it", "us", "fr"};
+    static constexpr std::string_view kGerman[] = {"ge", "us", "fr"};
+    std::span<const std::string_view> codes = kEnglish;
+    switch (language) {
+    case presence::Language::french:
+        codes = kFrench;
+        break;
+    case presence::Language::spanish:
+        codes = kSpanish;
+        break;
+    case presence::Language::italian:
+        codes = kItalian;
+        break;
+    case presence::Language::german:
+        codes = kGerman;
+        break;
+    case presence::Language::english:
+    case presence::Language::russian:
+        codes = kEnglish;
+        break;
+    }
+    return CarNames::load(folder, codes, why);
+}
+
+std::optional<CarNames>
+names_of_game(HANDLE process, presence::Language language, std::string& why) {
+    const auto folder = program_folder(process, why);
+    return folder ? names_in(*folder, language, why) : std::nullopt;
 }
 
 // Last write time and size of the state file last read.
@@ -347,6 +379,60 @@ presence::GameState presence_state(const std::optional<PublishedState>& state,
     shown.car_name =
         name ? std::string(*name) : car_display_name(state->car_file);
     return shown;
+}
+
+std::optional<std::filesystem::path> game_folder_of(const GameProcess& game) {
+    std::string why;
+    const HANDLE process = open_game(game, kGameImageName, why);
+    if (process == nullptr)
+        return std::nullopt;
+    auto folder = program_folder(process, why);
+    CloseHandle(process);
+    return folder;
+}
+
+std::string car_name_in(const std::filesystem::path& game_folder,
+                        presence::Language language,
+                        const PublishedState& state) {
+    if (state.car_id != 0 && is_local_absolute(game_folder)) {
+        std::string why;
+        if (const auto names = names_in(game_folder, language, why)) {
+            if (const auto name = names->name_of(state.car_id))
+                return std::string(*name);
+        }
+    }
+    return car_display_name(state.car_file);
+}
+
+presence::Language presence_language(std::string_view preference,
+                                     std::span<const std::string> preferred) {
+    struct Known {
+        std::string_view code;
+        presence::Language language;
+    };
+    static constexpr Known kKnown[] = {{"fr", presence::Language::french},
+                                       {"en", presence::Language::english},
+                                       {"es", presence::Language::spanish},
+                                       {"it", presence::Language::italian},
+                                       {"de", presence::Language::german},
+                                       {"ru", presence::Language::russian}};
+    const auto known = [](std::string_view tag) -> const Known* {
+        // "fr", "fr-BE": the language is the part before the first hyphen.
+        const auto code = tag.substr(0, tag.find('-'));
+        for (const auto& entry : kKnown) {
+            if (code.size() == 2 && (code[0] | 0x20) == entry.code[0] &&
+                (code[1] | 0x20) == entry.code[1])
+                return &entry;
+        }
+        return nullptr;
+    };
+    if (const auto* chosen = known(preference))
+        return chosen->language;
+    for (const auto& tag : preferred) {
+        if (const auto* entry = known(tag))
+            return entry->language;
+    }
+    return presence::Language::english;
 }
 
 bool PresenceSession::start(Settings settings, Log log) {

@@ -1235,6 +1235,13 @@ void buffers(Context& c, res::ResourceManager& m) {
           "lock beyond the buffer refused");
     check(!vb->unlock(), "unlock without lock refused");
 
+    // The policy is off here, the next writing lock waits again.
+    readbacks = m.stats().readbacks;
+    (void)need(vb->lock(1000, 5000, 0), "second partial lock");
+    need(vb->unlock(), "second partial unlock");
+    check(m.stats().readbacks == readbacks + 1 && !vb->has_shadow(),
+          "without the policy every writing lock reads back");
+
     desc.pool = res::Pool::managed;
     auto managed = need(m.create_buffer(desc), "managed buffer");
     check(managed->has_shadow(), "MANAGED buffer keeps a copy");
@@ -1845,6 +1852,75 @@ void reset(Context& c, res::ResourceManager& m) {
     back.reset();
 }
 
+// Section: static buffers locked for writing again and again keep a
+// CPU copy, within the bytes of the policy, exact on both sides.
+void kept_buffers(Context& c) {
+    constexpr std::uint32_t kBytes = 40000;
+    res::ResourcePolicy policy;
+    policy.kept_buffer_bytes = 60000;
+    auto m = need(res::ResourceManager::create(c.core, c.port, policy),
+                  "manager with kept buffers");
+    res::BufferDesc desc;
+    desc.bytes = kBytes;
+    desc.usage = res::d3dusage::kWriteOnly;
+    auto first = need(m->create_buffer(desc), "kept buffer");
+    auto second = need(m->create_buffer(desc), "buffer over the bytes");
+    auto data = pattern(kBytes, 3);
+    std::memcpy(need(first->lock(0, 0, 0), "first fill"), data.data(), kBytes);
+    need(first->unlock(), "first fill unlock");
+    std::memcpy(need(second->lock(0, 0, 0), "second fill"), data.data(),
+                kBytes);
+    need(second->unlock(), "second fill unlock");
+    check(m->stats().readbacks == 0, "a new buffer is not read back");
+    (void)need(first->lock(0, 0, res::d3dlock::kReadOnly), "read-only");
+    need(first->unlock(), "read-only unlock");
+    bool exact = true;
+    for (std::uint32_t turn = 0; turn < 6; ++turn) {
+        const auto patch = pattern(864, 10 + turn);
+        const std::uint32_t at = 500 * turn + 128;
+        auto* bits = need(first->lock(at, 864, 0), "writing lock");
+        exact = exact && std::memcmp(bits, data.data() + at, 864) == 0;
+        // Half of the locked range only: the rest must survive.
+        std::memcpy(bits, patch.data(), 432);
+        std::memcpy(data.data() + at, patch.data(), 432);
+        need(first->unlock(), "writing unlock");
+        check(first->has_shadow() == (turn >= 1),
+              "the copy comes with the second writing lock");
+    }
+    check(exact, "every lock shows the current bytes");
+    check(m->stats().readbacks == 3 && m->stats().buffers_kept == 1 &&
+              m->stats().buffer_bytes_kept == kBytes,
+          "one read-only, one writing lock, one copy, then no wait");
+    auto* all = need(first->lock(0, 0, 0), "whole lock of the kept buffer");
+    check(std::memcmp(all, data.data(), kBytes) == 0 &&
+              m->stats().readbacks == 3,
+          "the copy holds every write, the one before it included");
+    need(first->unlock(), "whole unlock of the kept buffer");
+    check(gpu_buffer_bytes(c, *m, *first) == data,
+          "the GPU holds every write of the kept buffer");
+    for (int turn = 0; turn < 3; ++turn) {
+        (void)need(second->lock(0, 64, 0), "over the bytes");
+        need(second->unlock(), "over the bytes unlock");
+    }
+    check(!second->has_shadow() && m->stats().readbacks == 6,
+          "past the bytes of the policy a buffer still reads back");
+    first.reset();
+    check(m->stats().buffer_bytes_kept == 0 &&
+              m->ledger().current(res::Mapping::shadow) == 0,
+          "the copy goes with its buffer");
+    const auto waits = m->stats().do_not_wait_waits;
+    (void)need(second->lock(0, 64, res::d3dlock::kDoNotWait),
+               "bytes free again");
+    check(m->stats().do_not_wait_waits == waits + 1,
+          "a DONOTWAIT lock that takes the copy is counted");
+    need(second->unlock(), "bytes free again unlock");
+    check(second->has_shadow(), "and leaves its bytes to the next one");
+    // The last copy is still in the open list: run it before its manager goes,
+    // as the device does at closing.
+    const auto fence = need(m->submit(), "kept buffers submit");
+    need(c.core.wait(fence), "kept buffers wait");
+}
+
 // Section: tiny upload ring, chunked copies and forced submissions.
 void transit_pressure(Context& c) {
     res::ResourcePolicy policy;
@@ -2173,6 +2249,7 @@ int main(int argc, char** argv) {
             need(device.wait(need(m->submit(), "shadow submit")), "wait");
         }
         deferred_targets(c, *port);
+        kept_buffers(c);
         transit_pressure(c);
         no_list_after_submit(c);
         process_bounds(c);

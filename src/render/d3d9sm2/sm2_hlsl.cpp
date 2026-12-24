@@ -1002,7 +1002,7 @@ std::string Translator::sampler_functions() const {
                                   "    return d3d9_tex{0}_cmp(c);\n}}\n",
                                   n);
         }
-        text += std::format("#if (D3D9_SHADOW_SAMPLERS & (1 << {})) != 0\n{}"
+        text += std::format("#ifdef D3D9_SHADOW_SLOT_{}\n{}"
                             "#else\n{}#endif\n",
                             n, shadow, normal);
     }
@@ -1028,8 +1028,6 @@ std::string Translator::assemble() {
     t += std::format("// D3D9 {} translated for {}, translator {}\n",
                      program_.version.profile(), vertex_ ? "vs_6_0" : "ps_6_0",
                      kTranslatorVersion);
-    t += "#ifndef D3D9_SHADOW_SAMPLERS\n#define D3D9_SHADOW_SAMPLERS 0\n"
-         "#endif\n";
     // Fixed-function features that cost every draw are variants, off by
     // default: clip distances widen each vertex, a possible discard loses
     // early depth testing on most GPUs.

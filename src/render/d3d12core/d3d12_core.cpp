@@ -11,7 +11,9 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 
 namespace tdur::render::d3d12core {
@@ -71,6 +73,40 @@ bool read_file(const std::filesystem::path& path, std::vector<std::byte>& out) {
     out.resize(static_cast<std::size_t>(size));
     return static_cast<bool>(in.read(reinterpret_cast<char*>(out.data()),
                                      static_cast<std::streamsize>(out.size())));
+}
+
+// Through a temporary file renamed over the old one.
+CoreResult<bool> replace_file(const std::filesystem::path& path,
+                              std::span<const std::byte> bytes) {
+    std::error_code error;
+    (void)std::filesystem::create_directories(path.parent_path(), error);
+    auto temporary = path;
+    temporary += L".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (out) {
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+        }
+        out.close(); // a full disk may only show here
+        if (!out) {
+            (void)std::filesystem::remove(temporary, error);
+            return std::unexpected(
+                fail(E_FAIL, "pipeline cache temporary write"));
+        }
+    }
+    if (MoveFileExW(temporary.c_str(), path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+        const HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+        (void)std::filesystem::remove(temporary, error);
+        return std::unexpected(fail(hr, "pipeline cache rename"));
+    }
+    return true;
+}
+
+std::filesystem::path key_list_path(std::filesystem::path file) {
+    file += L".keys";
+    return file;
 }
 
 } // namespace
@@ -701,6 +737,18 @@ PsoCache::open(ID3D12Device* device, const std::filesystem::path& file,
     cache->file_ = file;
     cache->identity_ = identity;
     cache->device_ = device;
+    // A missing or refused list only means nothing to build ahead.
+    // Nor is an oversized one read: 2048 keys take less than 400 KiB.
+    constexpr std::uintmax_t kLargestKeyList = 1U << 20;
+    std::error_code sized;
+    const auto list_file = key_list_path(file);
+    if (std::vector<std::byte> list;
+        std::filesystem::file_size(list_file, sized) <= kLargestKeyList &&
+        !sized && read_file(list_file, list)) {
+        if (auto keys = decode_key_list(list)) {
+            cache->listed_ = std::move(*keys);
+        }
+    }
     if (FAILED(device->QueryInterface(IID_PPV_ARGS(&cache->device1_)))) {
         cache->state_ = PsoCacheState::unsupported;
         cache->detail_ = "no ID3D12Device1";
@@ -741,76 +789,234 @@ PsoCache::open(ID3D12Device* device, const std::filesystem::path& file,
 }
 
 PsoCache::~PsoCache() {
-    pipelines_.clear();
+    stop_warm_up();
+    slots_.clear();
     library_.Reset(); // before blob_, which it reads
+}
+
+PsoCacheStats PsoCache::stats() const {
+    const std::scoped_lock lock(mutex_);
+    return stats_;
+}
+
+HRESULT PsoCache::build(const PsoName& name,
+                        const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
+                        Slot& slot) {
+    ComPtr<ID3D12PipelineState> pipeline;
+    PsoCacheStats added;
+    HRESULT hr = E_OUTOFMEMORY;
+    try {
+        const auto text = pso_name_text(name);
+        if (library_ && SUCCEEDED(library_->LoadGraphicsPipeline(
+                            text.c_str(), &desc, IID_PPV_ARGS(&pipeline)))) {
+            hr = S_OK;
+            ++added.library_hits;
+        } else {
+            hr = device_->CreateGraphicsPipelineState(&desc,
+                                                      IID_PPV_ARGS(&pipeline));
+            if (SUCCEEDED(hr)) {
+                ++added.created;
+            }
+            if (SUCCEEDED(hr) && library_) {
+                if (SUCCEEDED(library_->StorePipeline(text.c_str(),
+                                                      pipeline.Get()))) {
+                    ++added.stored;
+                } else {
+                    ++added.store_failures;
+                }
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        // The slot must be filed all the same: a draw may wait for it.
+    }
+    {
+        const std::scoped_lock lock(mutex_);
+        slot.pipeline = std::move(pipeline);
+        slot.done = true;
+        stats_.library_hits += added.library_hits;
+        stats_.created += added.created;
+        stats_.stored += added.stored;
+        stats_.store_failures += added.store_failures;
+        dirty_ = dirty_ || added.stored != 0;
+    }
+    built_.notify_all();
+    return hr;
 }
 
 CoreResult<ID3D12PipelineState*>
 PsoCache::get(const PsoKey& key,
               const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc) {
     const auto name = pso_name(key);
-    if (auto found = pipelines_.find(name); found != pipelines_.end()) {
-        ++stats_.memory_hits;
-        return found->second.Get();
+    Slot* slot = nullptr;
+    {
+        std::unique_lock lock(mutex_);
+        const auto [it, fresh] = slots_.try_emplace(name);
+        slot = &it->second;
+        if (!fresh) {
+            built_.wait(lock, [&] { return slot->done; });
+        }
+        if (slot->pipeline) {
+            ++stats_.memory_hits;
+        } else {
+            slot->done = false; // new, or refused before: tried here
+        }
     }
-    ComPtr<ID3D12PipelineState> pipeline;
-    const auto text = pso_name_text(name);
-    if (library_ && SUCCEEDED(library_->LoadGraphicsPipeline(
-                        text.c_str(), &desc, IID_PPV_ARGS(&pipeline)))) {
-        ++stats_.library_hits;
-    } else {
-        const HRESULT hr = device_->CreateGraphicsPipelineState(
-            &desc, IID_PPV_ARGS(&pipeline));
-        if (FAILED(hr)) {
+    if (!slot->pipeline) {
+        if (const HRESULT hr = build(name, desc, *slot); FAILED(hr)) {
             return std::unexpected(fail(hr, "CreateGraphicsPipelineState"));
         }
-        ++stats_.created;
-        if (library_) {
-            if (SUCCEEDED(
-                    library_->StorePipeline(text.c_str(), pipeline.Get()))) {
-                ++stats_.stored;
-                dirty_ = true;
-            } else {
-                ++stats_.store_failures;
+    }
+    if (!slot->used) {
+        slot->used = true;
+        used_.push_back(encode_pso_key(key));
+    }
+    return slot->pipeline.Get();
+}
+
+void PsoCache::warm_up(ID3D12RootSignature* root_signature,
+                       PsoProgramLoader loader) {
+    stop_warm_up();
+    warm_ = {};
+    warm_.listed = listed_.size();
+    if (listed_.empty() || !loader) {
+        warm_.finished = true;
+        return;
+    }
+    try {
+        warm_thread_ = std::jthread(
+            [this, root = ComPtr<ID3D12RootSignature>(root_signature),
+             load = std::move(loader)](const std::stop_token& stop) {
+                (void)SetThreadPriority(GetCurrentThread(),
+                                        THREAD_PRIORITY_BELOW_NORMAL);
+                run_warm_up(stop, root.Get(), load);
+            });
+    } catch (const std::system_error&) {
+        warm_.finished = true; // no thread: the draws build, as before
+    }
+}
+
+void PsoCache::run_warm_up(const std::stop_token& stop,
+                           ID3D12RootSignature* root_signature,
+                           const PsoProgramLoader& loader) {
+    LARGE_INTEGER frequency{};
+    LARGE_INTEGER start{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    const auto count = [&](std::size_t PsoWarmUp::* field) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        const std::scoped_lock lock(mutex_);
+        ++(warm_.*field);
+        warm_.us = static_cast<std::uint64_t>((now.QuadPart - start.QuadPart) *
+                                              1000000 / frequency.QuadPart);
+    };
+    for (const auto& bytes : listed_) {
+        if (stop.stop_requested()) {
+            return;
+        }
+        try {
+            const auto key = decode_pso_key(bytes);
+            const auto programs = key ? loader(*key) : std::nullopt;
+            if (!programs) {
+                count(&PsoWarmUp::skipped);
+                continue;
             }
+            std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+            fill_pipeline_desc(key->state, root_signature, programs->vertex,
+                               programs->pixel, elements, desc);
+            if (!programs->geometry.empty()) {
+                desc.GS = {programs->geometry.data(),
+                           programs->geometry.size()};
+            }
+            const auto name = pso_name(*key);
+            Slot* slot = nullptr;
+            {
+                const std::scoped_lock lock(mutex_);
+                const auto [it, fresh] = slots_.try_emplace(name);
+                slot = fresh ? &it->second : nullptr;
+            }
+            if (slot == nullptr) {
+                count(&PsoWarmUp::skipped);
+                continue;
+            }
+            const HRESULT hr = build(name, desc, *slot);
+            count(SUCCEEDED(hr) ? &PsoWarmUp::ready : &PsoWarmUp::failed);
+            if (hr == E_OUTOFMEMORY ||
+                device_->GetDeviceRemovedReason() != S_OK) {
+                break; // the draws keep what is left
+            }
+        } catch (...) {
+            break; // memory is short, or a loader threw: same answer
         }
     }
-    auto* raw = pipeline.Get();
-    pipelines_.emplace(name, std::move(pipeline));
-    return raw;
+    const std::scoped_lock lock(mutex_);
+    warm_.finished = true;
+}
+
+void PsoCache::stop_warm_up() {
+    if (warm_thread_.joinable()) {
+        warm_thread_.request_stop();
+        warm_thread_.join();
+    }
+}
+
+PsoWarmUp PsoCache::warm_up_state() const {
+    const std::scoped_lock lock(mutex_);
+    return warm_;
 }
 
 CoreResult<bool> PsoCache::save() {
+    stop_warm_up(); // the library must not grow while it is written
+    auto library = save_library();
+    auto keys = save_keys();
+    if (!library) {
+        return library;
+    }
+    if (!keys) {
+        return keys;
+    }
+    return *library || *keys;
+}
+
+CoreResult<bool> PsoCache::save_library() {
     if (!library_ || !dirty_) {
         return false;
     }
     const auto size = library_->GetSerializedSize();
     std::vector<std::byte> payload(size);
-    HRESULT hr = library_->Serialize(payload.data(), payload.size());
+    const HRESULT hr = library_->Serialize(payload.data(), payload.size());
     if (FAILED(hr)) {
         return std::unexpected(fail(hr, "ID3D12PipelineLibrary::Serialize"));
     }
-    const auto bytes = encode_cache_file(identity_, payload);
-    std::error_code error;
-    (void)std::filesystem::create_directories(file_.parent_path(), error);
-    auto temporary = file_;
-    temporary += L".tmp";
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out || !out.write(reinterpret_cast<const char*>(bytes.data()),
-                               static_cast<std::streamsize>(bytes.size()))) {
-            return std::unexpected(
-                fail(E_FAIL, "pipeline cache temporary write"));
+    auto written = replace_file(file_, encode_cache_file(identity_, payload));
+    if (written) {
+        dirty_ = false;
+    }
+    return written;
+}
+
+// The keys of this session first, then the older ones while there is room.
+CoreResult<bool> PsoCache::save_keys() {
+    auto keys = used_;
+    std::unordered_set<std::uint64_t> seen;
+    for (const auto& key : keys) {
+        seen.insert(fnv1a64(key, 0));
+    }
+    for (const auto& key : listed_) {
+        if (keys.size() < kMaxListedKeys &&
+            seen.insert(fnv1a64(key, 0)).second) {
+            keys.push_back(key);
         }
     }
-    if (MoveFileExW(temporary.c_str(), file_.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
-        hr = HRESULT_FROM_WIN32(GetLastError());
-        (void)std::filesystem::remove(temporary, error);
-        return std::unexpected(fail(hr, "pipeline cache rename"));
+    if (keys == listed_) {
+        return false;
     }
-    dirty_ = false;
-    return true;
+    auto written = replace_file(key_list_path(file_), encode_key_list(keys));
+    if (written) {
+        listed_ = std::move(keys);
+    }
+    return written;
 }
 
 const char* usage_semantic_name(std::uint8_t usage) {
@@ -974,9 +1180,12 @@ DWORD DirectSwapChain::wait_frame(DWORD milliseconds) {
 CoreResult<HRESULT> DirectSwapChain::present(std::uint32_t sync_interval) {
     const UINT flags =
         sync_interval == 0 && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0U;
-    const HRESULT hr = swap_->Present(sync_interval, flags);
+    // Full-frame path for DXGI capture. The direct device has no runtime
+    // D3D9 presentation. Never present twice, including on an error.
+    const DXGI_PRESENT_PARAMETERS full_frame{};
+    const HRESULT hr = swap_->Present1(sync_interval, flags, &full_frame);
     if (FAILED(hr)) {
-        return std::unexpected(fail(hr, "IDXGISwapChain::Present"));
+        return std::unexpected(fail(hr, "IDXGISwapChain1::Present1"));
     }
     return hr;
 }

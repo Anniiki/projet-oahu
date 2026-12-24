@@ -768,6 +768,15 @@ UninstallOutcome uninstall_installation(const UninstallRequest& request) {
         note(error);
         registrations.emplace_back("uninstall entry");
     }
+    // Inside the root when it is the default one, else beside it.
+    if (!request.shader_programs.empty()) {
+        if (!remove_tree(request.shader_programs, error)) {
+            note(error);
+            registrations.push_back(narrow(request.shader_programs.wstring()));
+        }
+        // Its folder too, unless it holds something else.
+        RemoveDirectoryW(request.shader_programs.parent_path().c_str());
+    }
     // Removed when nothing is left in it: a kept profile stays there.
     RemoveDirectoryW(root.c_str());
     out.root_removed = !path_exists(root);

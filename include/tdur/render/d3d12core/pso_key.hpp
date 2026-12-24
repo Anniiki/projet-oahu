@@ -53,6 +53,8 @@ dxil_cache_path(const std::filesystem::path& root,
 // the blob size, part offsets in bounds, a "DXIL" part, non-zero digest (set
 // by the validator, required by D3D12 outside of experimental mode).
 [[nodiscard]] bool dxil_container_valid(std::span<const std::byte> blob);
+// SM5.1 token stream, System32 compiler, pixel/vertex/geometry only.
+[[nodiscard]] bool sm51_container_valid(std::span<const std::byte> blob);
 
 // One vertex element of the input layout. Semantic names follow the usage
 // names emitted by the SM2 translator (POSITION, TEXCOORD...).
@@ -110,6 +112,10 @@ struct PsoKey {
 
 // Canonical little-endian bytes of a key, field by field (no padding).
 [[nodiscard]] std::vector<std::byte> encode_pso_key(const PsoKey& key);
+// The same bytes written into `out`, without allocation; their count, or 0
+// when `out` is too short.
+[[nodiscard]] std::size_t encode_pso_key(const PsoKey& key,
+                                         std::span<std::byte> out);
 
 // 128-bit name of a key: two FNV-1a 64 passes with distinct offsets over the
 // canonical bytes. Not cryptographic; a collision is caught by D3D12, which
@@ -159,6 +165,24 @@ encode_cache_file(const PsoCacheIdentity& identity,
 [[nodiscard]] std::expected<std::span<const std::byte>, CacheFileRefusal>
 decode_cache_file(const PsoCacheIdentity& expected,
                   std::span<const std::byte> file);
+
+// The key of canonical bytes, or nothing when they are not exactly those that
+// `encode_pso_key` writes, or when a count or an index leaves its bounds.
+[[nodiscard]] std::optional<PsoKey>
+decode_pso_key(std::span<const std::byte> bytes);
+
+// List of the pipelines met in earlier sessions, to build them
+// ahead of the draws. It holds keys only: no program, no driver data, so it
+// outlives a driver update, which refuses the library above. Header (magic
+// "TDURKEY1", format version, count, FNV-1a 64 of the rest), then each key
+// after its size. At most kMaxListedKeys keys.
+inline constexpr std::uint32_t kPsoKeyListVersion = 1;
+inline constexpr std::size_t kMaxListedKeys = 2048;
+[[nodiscard]] std::vector<std::byte>
+encode_key_list(std::span<const std::vector<std::byte>> keys);
+[[nodiscard]] std::expected<std::vector<std::vector<std::byte>>,
+                            CacheFileRefusal>
+decode_key_list(std::span<const std::byte> file);
 
 // A cache directory must not sit inside a Git work tree (nothing derived
 // from the game or the driver may be committed by mistake). Walks the

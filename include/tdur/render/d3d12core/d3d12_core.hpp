@@ -22,14 +22,19 @@
 #include "tdur/render/d3d12core/ring.hpp"
 
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -266,10 +271,35 @@ struct PsoCacheStats {
     std::uint64_t store_failures = 0;
 };
 
+// Programs of a pipeline built ahead of its draws. An empty pixel program is
+// a pipeline without one (depth only).
+struct PsoPrograms {
+    std::vector<std::byte> vertex;
+    std::vector<std::byte> pixel;
+    std::vector<std::byte> geometry;
+};
+// Nothing: the programs are not there, the pipeline waits for its draw.
+// Called on the warm-up thread, while the owner draws.
+using PsoProgramLoader =
+    std::function<std::optional<PsoPrograms>(const PsoKey&)>;
+
+struct PsoWarmUp {
+    std::size_t listed = 0;  // keys of the list file
+    std::size_t ready = 0;   // pipelines built ahead
+    std::size_t skipped = 0; // met by a draw first, or programs missing
+    std::size_t failed = 0;  // refused by D3D12
+    std::uint64_t us = 0;    // from the start to the last pipeline
+    bool finished = false;
+};
+
 // Pipelines by PsoKey: memory map first, then the ID3D12PipelineLibrary read
 // from the cache file, else created and stored. `save()` writes the library
 // through a temporary file renamed over the old one. The cache folder is
 // refused inside a Git work tree.
+//
+// The keys met are listed in `<file>.keys`, those of the last session
+// first; `warm_up` builds them on a thread of its own. Everything else belongs
+// to one thread, the owner's.
 class PsoCache {
   public:
     [[nodiscard]] static CoreResult<std::unique_ptr<PsoCache>>
@@ -281,12 +311,19 @@ class PsoCache {
 
     [[nodiscard]] CoreResult<ID3D12PipelineState*>
     get(const PsoKey& key, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc);
-    // True when a file was written; false when nothing changed.
+    // True when a file was written; false when nothing changed. Ends the
+    // warm-up.
     [[nodiscard]] CoreResult<bool> save();
 
+    // Builds the listed pipelines on a thread of lower priority. A draw that
+    // needs the pipeline being built waits for it; any other goes its way.
+    void warm_up(ID3D12RootSignature* root_signature, PsoProgramLoader loader);
+    // Waits for the pipeline being built, at most.
+    void stop_warm_up();
+    [[nodiscard]] PsoWarmUp warm_up_state() const;
+
     [[nodiscard]] PsoCacheState state() const { return state_; }
-    [[nodiscard]] const PsoCacheStats& stats() const { return stats_; }
-    [[nodiscard]] std::size_t size() const { return pipelines_.size(); }
+    [[nodiscard]] PsoCacheStats stats() const;
     [[nodiscard]] const std::string& detail() const { return detail_; }
 
   private:
@@ -297,18 +334,39 @@ class PsoCache {
         }
     };
 
+    struct Slot {
+        ComPtr<ID3D12PipelineState> pipeline; // empty once done: refused
+        bool done = false;                    // else a thread is building it
+        bool used = false;                    // asked for by a draw
+    };
+    // Loads or creates the pipeline, without the lock, then files it.
+    HRESULT build(const PsoName& name,
+                  const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Slot& slot);
+    void run_warm_up(const std::stop_token& stop,
+                     ID3D12RootSignature* root_signature,
+                     const PsoProgramLoader& loader);
+    [[nodiscard]] CoreResult<bool> save_library();
+    [[nodiscard]] CoreResult<bool> save_keys();
+
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12Device1> device1_; // pipeline libraries, when available
     ComPtr<ID3D12PipelineLibrary> library_;
     std::vector<std::byte> blob_; // must outlive library_
-    std::unordered_map<PsoName, ComPtr<ID3D12PipelineState>, NameHash>
-        pipelines_;
+    // Guards the slots, the statistics, `dirty_` and `warm_`. The elements of
+    // the map never move.
+    mutable std::mutex mutex_;
+    std::condition_variable built_;
+    std::unordered_map<PsoName, Slot, NameHash> slots_;
+    std::vector<std::vector<std::byte>> listed_; // the file, as read
+    std::vector<std::vector<std::byte>> used_;   // by the draws, in order
+    PsoWarmUp warm_;
     std::filesystem::path file_;
     PsoCacheIdentity identity_;
     PsoCacheState state_ = PsoCacheState::unsupported;
     PsoCacheStats stats_;
     std::string detail_;
     bool dirty_ = false;
+    std::jthread warm_thread_;
 };
 
 // Fills a pipeline description from the key and the DXIL of both programs.

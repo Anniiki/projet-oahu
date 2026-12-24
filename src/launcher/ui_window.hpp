@@ -6,6 +6,7 @@
 // can be rendered to a PNG file without any window, for reviews.
 
 #include "tdur/launcher/options.hpp"
+#include "tdur/launcher/play_history.hpp"
 #include "tdur/launcher/ui_model.hpp"
 #include "tdur/launcher/uninstall.hpp"
 #include "tdur/launcher/updater.hpp"
@@ -71,6 +72,10 @@ struct PreviewRequest {
     OwnedText trial_welcome;
     OwnedText trial_stage;
     OwnedText last_session;
+    // The home page: the games played, seen at now_ms (0: now, UTC).
+    PlayHistory history;
+    std::uint64_t now_ms = 0;
+    bool controller = false;
     unsigned width = 1280;
     unsigned height = 760;
     std::filesystem::path file;

@@ -24,6 +24,11 @@ constexpr Text kAbout{
     "Projet Oʻahu: an independent reconstruction of Test Drive Unlimited. Your "
     "own copy of the game is used; no game data is provided."};
 
+constexpr Text kCommunity{"Rejoindre le Discord du projet",
+                          "Join the project's Discord"};
+constexpr Text kSourceCode{"Voir le projet sur GitHub",
+                           "See the project on GitHub"};
+
 constexpr Text kUninstallExplained{
     "Projet Oʻahu, sa copie du jeu, ses raccourcis et son entrée dans Windows "
     "seront supprimés. La désinstallation ne touche ni votre jeu d'origine "
@@ -155,6 +160,10 @@ Effect activate_row(UiState& state, const Row& row, OptionValues& values,
         if (state.uninstall != UninstallPhase::running)
             return {EffectKind::quit, {}, {}};
         return {};
+    case RowKind::community:
+        return {EffectKind::open_community, {}, {}};
+    case RowKind::source_code:
+        return {EffectKind::open_source_code, {}, {}};
     case RowKind::text:
         break;
     }
@@ -250,6 +259,8 @@ std::vector<Row> rows_of(const UiState& state) {
         return rows;
     case Page::about:
         rows.push_back({RowKind::text, nullptr, kAbout});
+        rows.push_back({RowKind::community, nullptr, kCommunity});
+        rows.push_back({RowKind::source_code, nullptr, kSourceCode});
         return rows;
     case Page::uninstall:
         switch (state.uninstall) {
@@ -473,6 +484,76 @@ Text session_text(std::string_view result, std::string_view code) {
     return {"Dernière session : interrompue.", "Last session: interrupted."};
 }
 
+std::string player_refusal_en(std::string_view code) {
+    std::string_view reason = "Check the launcher logs for details.";
+    if (code == "player-missing")
+        reason = "The player app is missing.";
+    else if (code == "player-not-started")
+        reason = "The player app could not start.";
+    else if (code == "player-no-report")
+        reason = "The player app sent no report.";
+    else if (code == "dll-refused")
+        reason = "A required library was rejected.";
+    else if (code == "game-not-found")
+        reason = "The game folder was not found.";
+    else if (code == "game-not-supported")
+        reason = "Only the PC version 1.66 A is supported.";
+    else if (code == "game-not-local")
+        reason = "The game folder is on a network or behind a link.";
+    else if (code == "game-has-links")
+        reason = "The game folder contains links.";
+    else if (code == "game-running")
+        reason = "Close the game and try again.";
+    else if (code == "already-running")
+        reason = "The preview is already running.";
+    else if (code == "not-enough-space")
+        reason = "Free up space on the installation drive.";
+    else if (code == "not-installed")
+        reason = "The preview is not installed here.";
+    else if (code == "native-profile")
+        reason = "The 64-bit trial needs a profile copy with a playable car.";
+    else if (code == "native-failed")
+        reason =
+            "The 64-bit trial stopped. Check the profile copy and session log.";
+    else if (code == "native-unavailable")
+        reason = "The installed package does not include the 64-bit trial.";
+    else if (code == "copy-damaged")
+        reason = "The game copy needs repair.";
+    else if (code == "copy-inventory")
+        reason = "The game copy could not be verified.";
+    else if (code == "program-damaged")
+        reason = "The program files failed verification.";
+    else if (code == "program-missing")
+        reason = "Required program files are missing.";
+    else if (code == "version-mismatch")
+        reason = "The installed versions do not match.";
+    else if (code == "options-refused")
+        reason = "Update the preview or choose another language.";
+    else if (code == "profile-has-links")
+        reason = "The profile contains links.";
+    else if (code == "documents-not-local")
+        reason = "The Documents folder is on a network or behind a link.";
+    else if (code == "root-not-private")
+        reason = "The installation folder is not private.";
+    else if (code == "root-refused")
+        reason = "The installation folder was rejected.";
+    else if (code == "trial-refused")
+        reason = "Check the launcher logs before retrying.";
+    else if (code == "no-root")
+        reason = "About 8 GB free on a local drive is needed.";
+    else if (code == "busy")
+        reason =
+            "Another preview operation is running. Try again when it ends.";
+    else if (code == "record-root-mismatch")
+        reason = "The preview folder was moved. Put it back where it was.";
+    else if (code == "record-invalid")
+        reason =
+            "Uninstall the preview, keeping your progress, then reinstall it.";
+    if (code.empty())
+        return std::string(reason);
+    return std::format("{} ({})", reason, code);
+}
+
 OwnedText session_line(std::string_view result, std::string_view code,
                        std::string_view message, std::string_view folder) {
     OwnedText line;
@@ -482,7 +563,7 @@ OwnedText session_line(std::string_view result, std::string_view code,
         line.fr = message.empty()
                       ? std::format("Dernière session refusée ({}).", code)
                       : std::format("Dernière session refusée : {}", message);
-        line.en = std::format("Last session refused ({}).", code);
+        line.en = "Last session refused. " + player_refusal_en(code);
     } else {
         const Text fixed = session_text(result, code);
         line.fr = fixed.fr;
@@ -504,7 +585,7 @@ OwnedText trial_session_line(std::string_view result, std::string_view code,
                       ? std::string("Le dernier essai n'a pas pu démarrer.")
                       : std::format("Le dernier essai n'a pas pu démarrer : {}",
                                     message);
-        line.en = "The last trial could not start.";
+        line.en = "The last trial could not start. " + player_refusal_en(code);
         return line;
     }
     line.fr = message.empty() ? std::string(session_text(result, code).fr)

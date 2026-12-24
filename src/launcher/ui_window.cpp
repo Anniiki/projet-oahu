@@ -1,9 +1,12 @@
 #include "ui_window.hpp"
 
+#include "ui_art.hpp"
+
 #include "tdur/launcher/command_line.hpp"
 #include "tdur/launcher/game_folder.hpp"
 #include "tdur/launcher/install_root.hpp"
 #include "tdur/launcher/platform.hpp"
+#include "tdur/launcher/play_history.hpp"
 #include "tdur/launcher/player.hpp"
 #include "tdur/launcher/presence_session.hpp"
 #include "tdur/launcher/system_preferences.hpp"
@@ -68,11 +71,14 @@ std::uint64_t unix_ms_now() {
     return (ticks - 116444736000000000ull) / 10000;
 }
 
-constexpr float kRailWidth = 220.0f;
+constexpr float kRailWidth = 236.0f;
 constexpr float kHelpWidth = 320.0f;
 constexpr float kRowHeight = 58.0f;
 constexpr float kRowGap = 6.0f;
 constexpr float kPlayHeight = 84.0f;
+constexpr float kHomeTop = 24.0f;
+constexpr float kGap = 14.0f;
+constexpr float kRound = 10.0f;
 constexpr float kTop = 104.0f;
 constexpr float kBottom = 56.0f; // room for the hints
 constexpr float kSpinnerWidth = 250.0f;
@@ -81,14 +87,67 @@ constexpr int kDefaultHeight = 760;
 constexpr int kMinimumWidth = 1100;
 constexpr int kMinimumHeight = 620;
 
-constexpr UINT32 kBackground = 0x0E141B;
-constexpr UINT32 kRail = 0x121B24;
-constexpr UINT32 kPanel = 0x172230;
-constexpr UINT32 kFocusFill = 0x1E2C3C;
-constexpr UINT32 kText = 0xE9EEF2;
-constexpr UINT32 kDim = 0x93A3B3;
-constexpr UINT32 kGreyed = 0x5C6B7A;
-constexpr UINT32 kAccent = 0x2BB5A8;
+constexpr UINT32 kBackground = 0x0B121C;
+constexpr UINT32 kPanel = 0x131D2B;
+constexpr UINT32 kFocusFill = 0x1B2A3E;
+constexpr UINT32 kEdge = 0x223349;
+constexpr UINT32 kText = 0xEEF3F8;
+constexpr UINT32 kDim = 0x97A8BB;
+constexpr UINT32 kGreyed = 0x61728A;
+constexpr UINT32 kAccent = 0x3B8CFF;
+constexpr UINT32 kPlayFill = 0x2674E8;
+constexpr UINT32 kGood = 0x3ECF8E;
+constexpr UINT32 kDiscordBlue = 0x5865F2;
+
+// Where the two links of the rail lead: the project's own pages, opened in
+// the user's browser and only when asked.
+constexpr const wchar_t* kCommunityPage = L"https://discord.gg/pd6Gwq7PqC";
+constexpr const wchar_t* kSourcePage =
+    L"https://github.com/Anniiki/projet-oahu";
+
+// Icons of the pages in "Segoe MDL2 Assets", the symbols of Windows 10 and
+// 11, in the order of kPages.
+constexpr std::string_view kPageIcons[] = {
+    "\uE80F", "\uE7F4", "\uE804", "\uE7FC", "\uE713", "\uE789", "\uE946"};
+static_assert(std::size(kPageIcons) == std::size(kPages));
+constexpr std::size_t kFirstMorePage = 4; // Preferences and what follows
+
+constexpr Text kRailGame{"JEU", "GAME"};
+constexpr Text kRailMore{"PLUS", "MORE"};
+constexpr Text kLastCar{"DERNIÈRE VOITURE", "LAST CAR"};
+constexpr Text kReadyKicker{"TEST DRIVE UNLIMITED", "TEST DRIVE UNLIMITED"};
+constexpr Text kReadyTitle{"Prêt à prendre la route", "Ready to hit the road"};
+constexpr Text kPlayTime{"Temps de jeu", "Play time"};
+constexpr Text kSevenDays{"ces 7 derniers jours", "in the last 7 days"};
+constexpr Text kInTotal{"au total", "in total"};
+constexpr Text kLastGame{"Dernière partie", "Last game"};
+constexpr Text kNoGameYet{
+    "Vos parties lancées d'ici apparaîtront à cet endroit. Elles restent sur "
+    "cet ordinateur.",
+    "Games started from here will show up in this place. They stay on this "
+    "computer."};
+constexpr Text kNewsTitle{"Nouveautés", "What's new"};
+constexpr Text kCarLabel{"Voiture", "Car"};
+constexpr Text kLengthLabel{"Durée", "Length"};
+constexpr Text kWhenLabel{"Quand", "When"};
+constexpr Text kStatusTitle{"État", "Status"};
+constexpr Text kGameCopy{"Copie du jeu", "Game copy"};
+constexpr Text kGameReady{"vérifiée", "checked"};
+constexpr Text kGameNotReady{"à préparer", "to prepare"};
+constexpr Text kGameRuns{"en cours de jeu", "running"};
+constexpr Text kPadLabel{"Manette", "Controller"};
+constexpr Text kPadThere{"branchée", "connected"};
+constexpr Text kPadGone{"non détectée", "not detected"};
+constexpr Text kSeenByFriends{"Vu sur Discord", "Seen on Discord"};
+constexpr Text kStatusShown{"Vos amis voient votre voiture et votre activité.",
+                            "Your friends see your car and what you do."};
+constexpr Text kStatusHidden{"Rien n'est montré à vos amis.",
+                             "Nothing is shown to your friends."};
+constexpr Text kOn{"Activé", "On"};
+constexpr Text kOff{"Désactivé", "Off"};
+// First letters of the days, Sunday first.
+constexpr std::string_view kDaysFr[] = {"D", "L", "M", "M", "J", "V", "S"};
+constexpr std::string_view kDaysEn[] = {"S", "M", "T", "W", "T", "F", "S"};
 
 constexpr Text kChecking{"Vérification de la copie du jeu.",
                          "Checking the game copy."};
@@ -137,7 +196,15 @@ constexpr Text kHints{
     "A or Enter: select    B or Esc: back    LB/RB or Tab: pages    Start: "
     "play"};
 
-enum class HitKind { page, row, previous_choice, next_choice };
+enum class HitKind {
+    page,
+    row,
+    previous_choice,
+    next_choice,
+    community,
+    source_code,
+    discord_status
+};
 
 struct HitBox {
     D2D1_RECT_F rect;
@@ -215,8 +282,6 @@ class LauncherWindow {
     void draw_help(const std::vector<Row>& rows, D2D1_RECT_F area);
     void draw_text(std::string_view text, IDWriteTextFormat* format,
                    D2D1_RECT_F rect, UINT32 rgb);
-    void fill(D2D1_RECT_F rect, UINT32 rgb);
-    void outline(D2D1_RECT_F rect, UINT32 rgb, float width);
     void input(Input value);
     void carry_out(const Effect& effect);
     void click(float x, float y);
@@ -232,6 +297,22 @@ class LauncherWindow {
     void poll_session();
     void end_session(bool closing);
     void show_last_session(const PlayerReport& report);
+    // The home page and the games it tells about.
+    void panel(D2D1_RECT_F rect, UINT32 rgb, float radius);
+    void ring(D2D1_RECT_F rect, UINT32 rgb, float width, float radius);
+    void dot(float x, float y, UINT32 rgb);
+    D2D1_RECT_F card(D2D1_RECT_F area, std::string_view title);
+    void draw_rail(float height, bool uninstalling);
+    void draw_home(D2D1_SIZE_F size);
+    void draw_play_time(D2D1_RECT_F area);
+    void draw_last_game(D2D1_RECT_F area);
+    void draw_status(D2D1_RECT_F area);
+    std::uint64_t now_ms() const;
+    void change_language(Language language);
+    presence::Language status_language() const;
+    void load_history();
+    void follow_game();
+    void record_game();
     LaunchSettled settle_launches(bool player_ended);
     void log(std::string_view text) const;
     // The Discord status of a session: wanted with the build's
@@ -275,6 +356,7 @@ class LauncherWindow {
 
     WindowContext context_;
     HWND hwnd_ = nullptr;
+    bool preparing_shaders_ = false;
     std::optional<std::filesystem::path> game_folder_;
     GameFolderSource game_folder_source_ = GameFolderSource::none;
     std::string game_folder_fr_;
@@ -295,6 +377,14 @@ class LauncherWindow {
     ComPtr<IDWriteTextFormat> label_format_;
     ComPtr<IDWriteTextFormat> reason_format_;
     ComPtr<IDWriteTextFormat> value_format_;
+    ComPtr<IDWriteTextFormat> hero_format_;  // the car's name
+    ComPtr<IDWriteTextFormat> brand_format_; // the project's name, card titles
+    ComPtr<IDWriteTextFormat> figure_format_;
+    ComPtr<IDWriteTextFormat> kicker_format_;
+    ComPtr<IDWriteTextFormat> play_format_; // centred both ways
+    ComPtr<IDWriteTextFormat> day_format_;
+    ComPtr<IDWriteTextFormat> right_format_;
+    ComPtr<IDWriteTextFormat> icon_format_;
     ComPtr<IDWriteInlineObject> ellipsis_;
     // Rows scroll so that the focused one stays visible.
     float scroll_ = 0.0f;
@@ -342,6 +432,18 @@ class LauncherWindow {
     bool presence_tried_ = false;
     std::uint64_t session_start_ms_ = 0;
     bool close_after_session_ = false;
+    // The games played, for the home page. While a game runs: its folder and
+    // its private Documents, then the last state the mod published there.
+    PlayHistory history_;
+    std::filesystem::path history_file_;
+    std::filesystem::path live_game_folder_;
+    std::filesystem::path live_documents_;
+    std::optional<PublishedState> live_state_;
+    unsigned long live_pid_ = 0;
+    std::uint64_t live_start_ms_ = 0;
+    ULONGLONG live_read_at_ = 0;
+    std::uint64_t now_ms_ = 0; // fixed by a preview
+    int utc_offset_ = 0;       // minutes
     bool play_after_update_ = false;
     bool updating_ = false;
     bool updates_after_session_ = false;
@@ -387,12 +489,31 @@ bool LauncherWindow::create_resources() {
         !format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, small_format_) ||
         !format(16.0f, DWRITE_FONT_WEIGHT_NORMAL, label_format_) ||
         !format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, reason_format_) ||
-        !format(16.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, value_format_))
+        !format(16.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, value_format_) ||
+        !format(34.0f, DWRITE_FONT_WEIGHT_BOLD, hero_format_) ||
+        !format(18.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, brand_format_) ||
+        !format(28.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, figure_format_) ||
+        !format(12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, kicker_format_) ||
+        !format(19.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, play_format_) ||
+        !format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, day_format_) ||
+        !format(14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, right_format_))
         return false;
+    if (FAILED(dwrite_->CreateTextFormat(
+            L"Segoe MDL2 Assets", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"",
+            icon_format_.GetAddressOf())))
+        return false;
+    play_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    play_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    day_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    right_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     value_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     for (auto* single :
-         {label_format_.Get(), reason_format_.Get(), value_format_.Get()}) {
+         {label_format_.Get(), reason_format_.Get(), value_format_.Get(),
+          hero_format_.Get(), brand_format_.Get(), figure_format_.Get(),
+          kicker_format_.Get(), play_format_.Get(), day_format_.Get(),
+          right_format_.Get()}) {
         single->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(
                 single, ellipsis_.ReleaseAndGetAddressOf())))
@@ -441,14 +562,20 @@ void LauncherWindow::draw_text(std::string_view text, IDWriteTextFormat* format,
                       rect, brush_.Get());
 }
 
-void LauncherWindow::fill(D2D1_RECT_F rect, UINT32 rgb) {
+void LauncherWindow::panel(D2D1_RECT_F rect, UINT32 rgb, float radius) {
     brush_->SetColor(D2D1::ColorF(rgb));
-    target_->FillRectangle(rect, brush_.Get());
+    target_->FillRoundedRectangle({rect, radius, radius}, brush_.Get());
 }
 
-void LauncherWindow::outline(D2D1_RECT_F rect, UINT32 rgb, float width) {
+void LauncherWindow::ring(D2D1_RECT_F rect, UINT32 rgb, float width,
+                          float radius) {
     brush_->SetColor(D2D1::ColorF(rgb));
-    target_->DrawRectangle(rect, brush_.Get(), width);
+    target_->DrawRoundedRectangle({rect, radius, radius}, brush_.Get(), width);
+}
+
+void LauncherWindow::dot(float x, float y, UINT32 rgb) {
+    brush_->SetColor(D2D1::ColorF(rgb));
+    target_->FillEllipse({{x, y}, 5, 5}, brush_.Get());
 }
 
 void LauncherWindow::draw_row(const Row& row, std::size_t index, float left,
@@ -466,13 +593,13 @@ void LauncherWindow::draw_row(const Row& row, std::size_t index, float left,
         hits_.push_back({visible, HitKind::row, index});
     if (row.kind == RowKind::play) {
         const bool enabled = state_.play_available && !state_.game_running;
-        fill(rect, enabled ? kAccent : kPanel);
+        panel(rect, enabled ? kPlayFill : kPanel, kRound);
         if (focused)
-            outline({left - 3, top - 3, right + 3, top + height + 3}, kText,
-                    2.0f);
+            ring({left - 3, top - 3, right + 3, top + height + 3}, kText, 2.0f,
+                 kRound + 3);
         draw_text(play_label(state_).in(language), title_format_.Get(),
                   {left + 24, top + 14, right - 24, top + 50},
-                  enabled ? kBackground : kGreyed);
+                  enabled ? kText : kGreyed);
         // Greyed: why. Enabled: how the last session ended (the trial page
         // shows the last trial on a row of its own), or why the game is to
         // be prepared again.
@@ -483,12 +610,12 @@ void LauncherWindow::draw_row(const Row& row, std::size_t index, float left,
                                   : state_.last_session.in(language),
                   reason_format_.Get(),
                   {left + 24, top + 54, right - 24, top + height - 4},
-                  enabled ? kBackground : kDim);
+                  enabled ? kText : kDim);
         return;
     }
-    fill(rect, focused ? kFocusFill : kPanel);
+    panel(rect, focused ? kFocusFill : kPanel, kRound);
     if (focused)
-        outline(rect, kAccent, 2.0f);
+        ring(rect, kAccent, 2.0f, kRound);
     if (row.kind != RowKind::option) {
         const bool wraps = row.kind == RowKind::text;
         draw_text(row.label.in(language),
@@ -537,7 +664,7 @@ void LauncherWindow::draw_row(const Row& row, std::size_t index, float left,
 }
 
 void LauncherWindow::draw_help(const std::vector<Row>& rows, D2D1_RECT_F area) {
-    fill(area, kPanel);
+    panel(area, kPanel, kRound);
     const auto language = state_.language;
     const D2D1_RECT_F inner{area.left + 18, area.top + 16, area.right - 18,
                             area.bottom - 16};
@@ -586,6 +713,273 @@ void LauncherWindow::paint() {
     }
 }
 
+// The pages at the left, in two groups, and the project's two links at the
+// bottom (they are also rows of the About page, for a controller).
+void LauncherWindow::draw_rail(float height, bool uninstalling) {
+    const auto language = state_.language;
+    draw_rail_light(target_.Get(), {0, 0, kRailWidth, height});
+    draw_mark(d2d_.Get(), target_.Get(), {20, 22, 62, 64});
+    draw_text("Projet O\xCA\xBB"
+              "ahu",
+              brand_format_.Get(), {74, 21, kRailWidth - 8, 46}, kText);
+    if (!uninstalling)
+        draw_text("Version " + state_.update.installed, reason_format_.Get(),
+                  {74, 45, kRailWidth - 8, 64}, kDim);
+    if (uninstalling)
+        return;
+    // Short windows bring the pages closer rather than losing the links.
+    const float step = height < 700 ? 38.0f : 44.0f;
+    float y = height < 700 ? 82.0f : 96.0f;
+    for (std::size_t i = 0; i < std::size(kPages); ++i) {
+        if (i == 0 || i == kFirstMorePage) {
+            y += i == 0 ? 0.0f : 10.0f;
+            draw_text((i == 0 ? kRailGame : kRailMore).in(language),
+                      kicker_format_.Get(), {26, y, kRailWidth - 12, y + 20},
+                      kGreyed);
+            y += 24;
+        }
+        const D2D1_RECT_F rect{12, y, kRailWidth - 12, y + step - 4};
+        const bool current = kPages[i] == state_.page;
+        if (current) {
+            panel(rect, state_.rail_focus ? kFocusFill : 0x17304F, 8);
+            if (state_.rail_focus)
+                ring(rect, kAccent, 2.0f, 8);
+        }
+        const float middle = (rect.top + rect.bottom) / 2;
+        draw_text(kPageIcons[i], icon_format_.Get(),
+                  {26, middle - 9, 50, middle + 12}, current ? kAccent : kDim);
+        draw_text(page_title(kPages[i]).in(language), label_format_.Get(),
+                  {60, middle - 12, rect.right - 8, middle + 14},
+                  current ? kText : kDim);
+        hits_.push_back({rect, HitKind::page, i});
+        y += step;
+    }
+    const D2D1_RECT_F source{16, height - 56, kRailWidth - 16, height - 20};
+    const D2D1_RECT_F community{16, height - 100, kRailWidth - 16, height - 64};
+    if (community.top < y + 4)
+        return;
+    panel(community, kDiscordBlue, 8);
+    draw_text("Discord", play_format_.Get(), community, 0xFFFFFF);
+    hits_.push_back({community, HitKind::community, 0});
+    panel(source, 0x1C2A3D, 8);
+    draw_text("GitHub", play_format_.Get(), source, kText);
+    hits_.push_back({source, HitKind::source_code, 0});
+}
+
+// The title of a card and what is left under it.
+D2D1_RECT_F LauncherWindow::card(D2D1_RECT_F area, std::string_view title) {
+    panel(area, kPanel, kRound);
+    ring(area, kEdge, 1.0f, kRound);
+    draw_text(title, brand_format_.Get(),
+              {area.left + 18, area.top + 13, area.right - 18, area.top + 37},
+              kText);
+    return {area.left + 18, area.top + 46, area.right - 18, area.bottom - 14};
+}
+
+// The home page: the picture with Play, the news, the update row, then what
+// is known of the games played. Only its two rows take the focus.
+void LauncherWindow::draw_home(D2D1_SIZE_F size) {
+    const auto language = state_.language;
+    const bool french = language == Language::french;
+    const auto rows = rows_of(state_);
+    const float left = kRailWidth + 24;
+    const float right = size.width - 24;
+    const float bottom = size.height - 44;
+    const float side = right - kHelpWidth; // the narrow column at the right
+    const float update_height = 50;
+    visible_top_ = 0;
+    visible_bottom_ = size.height;
+    const float room = bottom - kHomeTop;
+    const float hero_height = std::clamp(room * 0.50f, 220.0f, 460.0f);
+    const D2D1_RECT_F hero{left, kHomeTop, side - kGap, kHomeTop + hero_height};
+    draw_coast(d2d_.Get(), target_.Get(), hero, 14);
+    const auto* last = history_.last();
+    const bool known = last != nullptr && !last->car.empty();
+    const float words = hero.right - 28;
+    draw_text((known ? kLastCar : kReadyKicker).in(language),
+              kicker_format_.Get(),
+              {left + 28, hero.top + 26, words, hero.top + 46}, 0xFFD9A8);
+    draw_text(known ? std::string_view(last->car) : kReadyTitle.in(language),
+              hero_format_.Get(),
+              {left + 28, hero.top + 44, words, hero.top + 94}, 0xFFFFFF);
+    if (last != nullptr) {
+        const auto line =
+            (french ? "Dernière partie " : "Last game ") +
+            day_text(last->start_ms, now_ms(), utc_offset_, french) + ", " +
+            duration_text(last->seconds);
+        draw_text(line, label_format_.Get(),
+                  {left + 28, hero.top + 94, words, hero.top + 120}, 0xDCE6F2);
+    }
+    // Play, with why it is greyed or what the last session says.
+    const bool enabled = state_.play_available && !state_.game_running;
+    const D2D1_RECT_F play{left + 28, hero.bottom - 78,
+                           std::min(left + 28 + 230, words), hero.bottom - 24};
+    panel(play, enabled ? kPlayFill : 0x2A3A50, 8);
+    if (!state_.rail_focus && state_.focus == 0)
+        ring({play.left - 4, play.top - 4, play.right + 4, play.bottom + 4},
+             0xFFFFFF, 2.0f, 11);
+    draw_text(play_label(state_).in(language), play_format_.Get(), play,
+              enabled ? 0xFFFFFF : 0xA9B7C8);
+    hits_.push_back({play, HitKind::row, 0});
+    const bool explain =
+        !enabled || (state_.prepare_needed && !state_.play_reason.fr.empty());
+    if (explain) {
+        const D2D1_RECT_F why{play.right + 16, play.top - 4, words,
+                              play.bottom + 8};
+        if (why.right - why.left > 120)
+            draw_text(state_.play_reason.in(language), small_format_.Get(), why,
+                      0xFFFFFF);
+    }
+    // What changed: the version offered, else the one installed.
+    const auto news =
+        card({side, kHomeTop, right, hero.bottom}, kNewsTitle.in(language));
+    target_->PushAxisAlignedClip(news, D2D1_ANTIALIAS_MODE_ALIASED);
+    draw_text(!state_.update.notes.empty()
+                  ? state_.update.notes
+                  : notes_for(context_.installed_notes_en,
+                              context_.installed_notes_fr),
+              small_format_.Get(), news, kDim);
+    target_->PopAxisAlignedClip();
+    // Updates: the row, and what they last said.
+    const D2D1_RECT_F update{left, hero.bottom + kGap, right,
+                             hero.bottom + kGap + update_height};
+    const bool update_focused = !state_.rail_focus && state_.focus == 1;
+    panel(update, update_focused ? kFocusFill : kPanel, kRound);
+    ring(update, update_focused ? kAccent : kEdge, update_focused ? 2.0f : 1.0f,
+         kRound);
+    if (rows.size() > 1) {
+        const float middle = left + (right - left) * 0.45f;
+        draw_text(rows[1].label.in(language), label_format_.Get(),
+                  {left + 18, update.top + 13, middle, update.bottom - 6},
+                  rows[1].enabled ? kText : kGreyed);
+        draw_text(update_line(state_), right_format_.Get(),
+                  {middle + 12, update.top + 15, right - 18, update.bottom - 6},
+                  state_.update.phase == UpdatePhase::available    ? kAccent
+                  : state_.update.phase == UpdatePhase::up_to_date ? kGood
+                                                                   : kDim);
+        hits_.push_back({update, HitKind::row, 1});
+    }
+    const float top = update.bottom + kGap;
+    const float wide = (side - kGap - left - kGap) / 2;
+    draw_play_time({left, top, left + wide, bottom});
+    draw_last_game({left + wide + kGap, top, side - kGap, bottom});
+    draw_status({side, top, right, bottom});
+    draw_text(kHints.in(language), small_format_.Get(),
+              {left, size.height - 32, right, size.height - 8}, kDim);
+}
+
+void LauncherWindow::draw_play_time(D2D1_RECT_F area) {
+    const auto language = state_.language;
+    const auto inner = card(area, kPlayTime.in(language));
+    const auto days = history_.last_days(now_ms(), utc_offset_);
+    std::uint64_t week = 0;
+    std::uint64_t most = 3600; // a short day never fills the whole height
+    for (const auto seconds : days) {
+        week += seconds;
+        most = std::max(most, seconds);
+    }
+    draw_text(duration_text(week), figure_format_.Get(),
+              {inner.left, inner.top - 6, inner.right, inner.top + 34}, kText);
+    draw_text(std::string(kSevenDays.in(language)) + ", " +
+                  duration_text(history_.total_seconds) + " " +
+                  std::string(kInTotal.in(language)),
+              reason_format_.Get(),
+              {inner.left, inner.top + 30, inner.right, inner.top + 50}, kDim);
+    const float base = inner.bottom - 20;
+    const float ceiling = inner.top + 58;
+    const float slot = (inner.right - inner.left) / 7;
+    const auto today = local_day(now_ms(), utc_offset_);
+    const auto& letters = language == Language::french ? kDaysFr : kDaysEn;
+    for (std::size_t i = 0; i < days.size(); ++i) {
+        const float x = inner.left + slot * static_cast<float>(i);
+        const float share =
+            static_cast<float>(days[i]) / static_cast<float>(most);
+        const float tall = std::max(4.0f, (base - ceiling) * share);
+        if (base > ceiling)
+            panel({x + slot * 0.22f, base - tall, x + slot * 0.78f, base},
+                  days[i] == 0 ? kEdge
+                  : i == 6     ? kAccent
+                               : 0x2F5F9E,
+                  3);
+        const auto weekday =
+            weekday_of(today - 6 + static_cast<std::int64_t>(i));
+        draw_text(letters[static_cast<std::size_t>(weekday)], day_format_.Get(),
+                  {x, base + 4, x + slot, base + 22}, i == 6 ? kText : kDim);
+    }
+}
+
+void LauncherWindow::draw_last_game(D2D1_RECT_F area) {
+    const auto language = state_.language;
+    const bool french = language == Language::french;
+    const auto inner = card(area, kLastGame.in(language));
+    const auto* last = history_.last();
+    float y = inner.top;
+    if (last == nullptr) {
+        draw_text(kNoGameYet.in(language), small_format_.Get(),
+                  {inner.left, y, inner.right, y + 60}, kDim);
+        y += 64;
+    } else {
+        const auto line = [&](Text label, std::string_view value) {
+            draw_text(label.in(language), reason_format_.Get(),
+                      {inner.left, y, inner.left + 80, y + 22}, kDim);
+            draw_text(value, right_format_.Get(),
+                      {inner.left + 84, y - 1, inner.right, y + 22}, kText);
+            y += 26;
+        };
+        if (!last->car.empty())
+            line(kCarLabel, last->car);
+        line(kLengthLabel, duration_text(last->seconds));
+        line(kWhenLabel,
+             day_text(last->start_ms, now_ms(), utc_offset_, french));
+        y += 6;
+    }
+    // How it ended, in the player mode's words, in what is left.
+    if (inner.bottom - y >= 18) {
+        const D2D1_RECT_F rest{inner.left, y, inner.right, inner.bottom};
+        target_->PushAxisAlignedClip(rest, D2D1_ANTIALIAS_MODE_ALIASED);
+        draw_text(state_.last_session.in(language), small_format_.Get(), rest,
+                  kDim);
+        target_->PopAxisAlignedClip();
+    }
+}
+
+void LauncherWindow::draw_status(D2D1_RECT_F area) {
+    const auto language = state_.language;
+    const auto inner = card(area, kStatusTitle.in(language));
+    float y = inner.top;
+    const auto line = [&](Text label, Text value, UINT32 colour) {
+        dot(inner.left + 6, y + 10, colour);
+        draw_text(label.in(language), reason_format_.Get(),
+                  {inner.left + 22, y, inner.left + 150, y + 22}, kText);
+        draw_text(value.in(language), right_format_.Get(),
+                  {inner.left + 120, y - 1, inner.right, y + 22}, kDim);
+        y += 26;
+    };
+    const bool ready = state_.play_available && !state_.prepare_needed;
+    line(kGameCopy,
+         state_.game_running ? kGameRuns
+         : ready             ? kGameReady
+                             : kGameNotReady,
+         state_.game_running || ready ? kGood : kGreyed);
+    line(kPadLabel, pad_index_ ? kPadThere : kPadGone,
+         pad_index_ ? kGood : kGreyed);
+    if (kDiscordApplicationId.empty())
+        return;
+    const bool shown = presence_wanted();
+    const float first = y;
+    line(kSeenByFriends, shown ? kOn : kOff, shown ? kGood : kGreyed);
+    draw_text((shown ? kStatusShown : kStatusHidden).in(language),
+              small_format_.Get(),
+              {inner.left + 22, y - 4, inner.right, inner.bottom}, kDim);
+    // A click switches it; a controller finds it in Preferences.
+    hits_.push_back(
+        {{inner.left, first - 3, inner.right, y}, HitKind::discord_status, 0});
+}
+
+std::uint64_t LauncherWindow::now_ms() const {
+    return now_ms_ != 0 ? now_ms_ : unix_ms_now();
+}
+
 HRESULT LauncherWindow::draw_frame() {
     target_->BeginDraw();
     target_->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -593,26 +987,12 @@ HRESULT LauncherWindow::draw_frame() {
     hits_.clear();
     const auto size = target_->GetSize();
     const auto language = state_.language;
-    fill({0, 0, kRailWidth, size.height}, kRail);
-    draw_text("Projet O\xCA\xBB"
-              "ahu",
-              title_format_.Get(), {24, 24, kRailWidth - 8, 70}, kText);
-    float y = kTop;
     // The uninstall page stands alone: no other page is offered.
     const bool uninstalling = state_.page == Page::uninstall;
-    for (std::size_t i = 0; !uninstalling && i < std::size(kPages); ++i) {
-        const D2D1_RECT_F rect{12, y, kRailWidth - 12, y + 44};
-        const bool current = kPages[i] == state_.page;
-        if (current) {
-            fill(rect, kPanel);
-            fill({12, y + 8, 16, y + 36}, kAccent);
-            if (state_.rail_focus)
-                outline(rect, kAccent, 2.0f);
-        }
-        draw_text(page_title(kPages[i]).in(language), body_format_.Get(),
-                  {28, y + 11, rect.right - 8, y + 40}, current ? kText : kDim);
-        hits_.push_back({rect, HitKind::page, i});
-        y += 48;
+    draw_rail(size.height, uninstalling);
+    if (state_.page == Page::home && !state_.trials) {
+        draw_home(size);
+        return target_->EndDraw();
     }
     const float left = kRailWidth + 28;
     const float right = size.width - kHelpWidth - 28;
@@ -641,6 +1021,8 @@ HRESULT LauncherWindow::draw_frame() {
             height = i + 1 < rows.size()
                          ? kRowHeight
                          : std::max(kRowHeight, visible - total);
+        else if (rows[i].kind == RowKind::text && state_.page == Page::about)
+            height = 2.4f * kRowHeight; // its links stay in view below
         else if (rows[i].kind == RowKind::text)
             height = std::max(kRowHeight, visible);
         if (i == state_.focus)
@@ -660,7 +1042,7 @@ HRESULT LauncherWindow::draw_frame() {
     target_->PushAxisAlignedClip(
         {left - 4, visible_top_ - 4, right + 4, visible_bottom_},
         D2D1_ANTIALIAS_MODE_ALIASED);
-    y = kTop - scroll_;
+    float y = kTop - scroll_;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (y + heights[i] > visible_top_ - 4 && y < visible_bottom_)
             draw_row(rows[i], i, left, right, y, heights[i]);
@@ -711,12 +1093,23 @@ void LauncherWindow::save_options() {
         context_.updater.log->line("options not saved: " + error);
 }
 
+// The notes of the installed version follow the language; those of an offered
+// update come with the next check.
+void LauncherWindow::change_language(Language language) {
+    const auto shown =
+        notes_for(context_.installed_notes_en, context_.installed_notes_fr);
+    state_.language = language;
+    if (state_.update.notes == shown)
+        state_.update.notes =
+            notes_for(context_.installed_notes_en, context_.installed_notes_fr);
+}
+
 void LauncherWindow::carry_out(const Effect& effect) {
     switch (effect.kind) {
     case EffectKind::option_changed:
         save_options();
         if (effect.option_id == "launcher.language")
-            state_.language = choose_language(effect.value, user_languages());
+            change_language(choose_language(effect.value, user_languages()));
         if (effect.option_id == "launcher.install_updates") {
             automatic_updates_ = effect.value == "automatic";
             state_.ask_before_update = !automatic_updates_;
@@ -741,6 +1134,14 @@ void LauncherWindow::carry_out(const Effect& effect) {
                       SW_SHOWNORMAL);
         break;
     }
+    case EffectKind::open_community:
+        ShellExecuteW(hwnd_, L"open", kCommunityPage, nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        break;
+    case EffectKind::open_source_code:
+        ShellExecuteW(hwnd_, L"open", kSourcePage, nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        break;
     case EffectKind::quit:
         if (hwnd_ != nullptr)
             DestroyWindow(hwnd_);
@@ -790,6 +1191,20 @@ void LauncherWindow::click(float x, float y) {
                 invalidate();
             else
                 input(Input::activate);
+            return;
+        }
+        case HitKind::community:
+            carry_out({EffectKind::open_community, {}, {}});
+            return;
+        case HitKind::source_code:
+            carry_out({EffectKind::open_source_code, {}, {}});
+            return;
+        case HitKind::discord_status: {
+            const auto* status = find_option("launcher.discord_status");
+            const std::string value = presence_wanted() ? "off" : "on";
+            if (status != nullptr && values_.set(status->id, value))
+                carry_out({EffectKind::option_changed, status->id, value});
+            invalidate();
             return;
         }
         case HitKind::previous_choice:
@@ -1014,9 +1429,9 @@ void LauncherWindow::finish_player_check() {
         state_.play_reason = kPlayerWithoutPlay;
         break;
     case PlayGate::refused:
-        // The player's own words, in French; their code in English.
+        // Keep the original French and explain the code in English.
         play_reason_fr_ = "Jouer n'est pas possible : " + checked->message;
-        play_reason_en_ = "Play is not possible (" + checked->code + ").";
+        play_reason_en_ = "Cannot play. " + player_refusal_en(checked->code);
         state_.play_reason = {play_reason_fr_, play_reason_en_};
         break;
     case PlayGate::retry:
@@ -1044,6 +1459,11 @@ bool LauncherWindow::presence_wanted() const {
            values_.value(*status) == "on";
 }
 
+presence::Language LauncherWindow::status_language() const {
+    return presence_language(values_.value(*find_option("launcher.language")),
+                             user_languages());
+}
+
 void LauncherWindow::start_presence(const GameProcess& game,
                                     const std::filesystem::path& documents) {
     if (presence_.started() || !presence_wanted())
@@ -1052,9 +1472,7 @@ void LauncherWindow::start_presence(const GameProcess& game,
     settings.client_id = std::string(kDiscordApplicationId);
     settings.game = game;
     settings.state_file = documents / widen(kGameStateFileName);
-    settings.language = state_.language == Language::french
-                            ? presence::Language::french
-                            : presence::Language::english;
+    settings.language = status_language();
     settings.start_ms = session_start_ms_;
     const Logger* logger = context_.updater.log;
     if (presence_.start(std::move(settings), [logger](std::string_view line) {
@@ -1075,7 +1493,8 @@ void LauncherWindow::declare_launcher_capabilities() {
 // closes, as the game takes the screen; otherwise it stays, its game options
 // greyed, until the session ends. Never during an update.
 void LauncherWindow::start_session() {
-    if (closing_ || state_.game_running || !state_.play_available)
+    if (preparing_shaders_ || closing_ || state_.game_running ||
+        !state_.play_available)
         return;
     if (updating_) {
         play_after_update_ = true; // "Updating, then playing"
@@ -1099,8 +1518,14 @@ void LauncherWindow::start_session() {
     }
     // The screen as it is now.
     measure_screen();
-    const auto options = write_play_options(context_.root, Target::retail_166a,
-                                            values_, capabilities_, error);
+    preparing_shaders_ = true;
+    const auto options =
+        write_play_options(context_.root, Target::retail_166a, values_,
+                           capabilities_, error, hwnd_);
+    preparing_shaders_ = false;
+    if (closing_ || !IsWindow(hwnd_)) {
+        return;
+    }
     const auto* close_on_play = find_option("launcher.close_on_play");
     const bool close =
         values_.value(*close_on_play) == "on" &&
@@ -1133,23 +1558,20 @@ void LauncherWindow::start_session() {
                                retained, started.report, error) &&
         context_.updater.log != nullptr)
         context_.updater.log->line("launched options not held: " + error);
-    if (close && !presence_wanted()) {
-        close_child(*started.process);
-        DestroyWindow(hwnd_);
-        return;
-    }
     if (close) {
         // The window goes as it always did; the launcher stays without it
-        // until the session ends to maintain Discord presence,
-        // then closes.
+        // until the session ends, for the games of the home page and the
+        // Discord presence, then closes.
         ShowWindow(hwnd_, SW_HIDE);
         close_after_session_ = true;
-        log("window closed: the launcher follows the session for the Discord "
-            "status");
+        log("window closed: the launcher follows the session");
     }
     session_process_ = static_cast<HANDLE>(started.process->process);
     session_report_ = started.report;
     session_start_ms_ = unix_ms_now();
+    live_pid_ = 0;
+    live_state_.reset();
+    live_game_folder_.clear();
     presence_tried_ = false;
     state_.game_running = true;
     SetTimer(hwnd_, kSessionTimer, 1000, nullptr);
@@ -1254,8 +1676,7 @@ void LauncherWindow::finish_prepare() {
             : code == "player-no-report"   ? "le mode joueur n'a rien rapporté"
                                            : "raison " + code;
         play_reason_fr_ = "La préparation du jeu n'a pas abouti : " + why;
-        play_reason_en_ =
-            "Preparing the game did not finish (" + report->code + ").";
+        play_reason_en_ = "Game setup stopped. " + player_refusal_en(code);
         state_.play_reason = {play_reason_fr_, play_reason_en_};
         if (context_.updater.log != nullptr)
             context_.updater.log->line("game preparation: " + report->result +
@@ -1287,6 +1708,7 @@ void LauncherWindow::poll_session() {
         end_session(false);
         return;
     }
+    follow_game();
     // The Discord status, once the player wrote its live record of the
     // session started here: the game process, its private Documents.
     if (session_process_ != nullptr && !presence_tried_ && presence_wanted()) {
@@ -1297,6 +1719,86 @@ void LauncherWindow::poll_session() {
                 start_presence(live->game, live->documents);
         }
     }
+}
+
+// The games played, for the home page. A file that cannot be read again is
+// left alone: this window then starts an empty list and writes nothing.
+void LauncherWindow::load_history() {
+    TIME_ZONE_INFORMATION zone{};
+    const DWORD season = GetTimeZoneInformation(&zone);
+    LONG bias = zone.Bias;
+    if (season == TIME_ZONE_ID_DAYLIGHT)
+        bias += zone.DaylightBias;
+    else if (season == TIME_ZONE_ID_STANDARD)
+        bias += zone.StandardBias;
+    utc_offset_ = -static_cast<int>(bias);
+    const auto file = context_.root / L"etat" / widen(kPlayHistoryFileName);
+    if (!path_exists(file)) {
+        history_file_ = file;
+        return;
+    }
+    std::string text;
+    std::string error;
+    if (read_small_file(file, kPlayHistoryBytes, text, error)) {
+        if (auto read = PlayHistory::read(text)) {
+            history_ = std::move(*read);
+            history_file_ = file;
+            return;
+        }
+        error = "not understood";
+    }
+    log("games played not read: " + error);
+}
+
+// Every ten seconds of a session started here: which game runs, and the car
+// the mod last published. The mod's file is small and read whole.
+void LauncherWindow::follow_game() {
+    if (session_process_ == nullptr)
+        return;
+    const auto now = GetTickCount64();
+    if (live_pid_ != 0 && now - live_read_at_ < 10000)
+        return;
+    std::string error;
+    if (live_pid_ == 0) {
+        const auto live = read_live_session(session_report_, error);
+        if (!live || live->ended)
+            return;
+        const auto folder = game_folder_of(live->game);
+        if (!folder)
+            return;
+        live_pid_ = live->game.pid;
+        live_game_folder_ = *folder;
+        live_documents_ = live->documents;
+        live_start_ms_ = unix_ms_now();
+    }
+    live_read_at_ = now;
+    std::string text;
+    if (!read_small_file(live_documents_ / widen(kGameStateFileName), 4096,
+                         text, error))
+        return;
+    auto state = read_published_state(text, error);
+    // The menus publish no car: the last one driven stays.
+    if (state && state->pid == live_pid_ &&
+        (state->car_id != 0 || !state->car_file.empty()))
+        live_state_ = std::move(state);
+}
+
+void LauncherWindow::record_game() {
+    if (live_pid_ == 0)
+        return;
+    live_pid_ = 0;
+    const auto now = unix_ms_now();
+    PlayedGame game;
+    game.start_ms = live_start_ms_;
+    game.seconds = now > live_start_ms_ ? (now - live_start_ms_) / 1000 : 0;
+    if (live_state_)
+        game.car =
+            car_name_in(live_game_folder_, status_language(), *live_state_);
+    if (!history_.add(std::move(game)) || history_file_.empty())
+        return;
+    std::string error;
+    if (!write_file_atomically(history_file_, history_.write(), error))
+        log("games played not written: " + error);
 }
 
 // The session ended, or the window closes while it goes on (the session
@@ -1321,6 +1823,8 @@ void LauncherWindow::end_session(bool closing) {
         show_last_session(finish_session(session_report_));
     else if (const auto last = last_session(context_.root))
         show_last_session(*last);
+    if (own)
+        record_game();
     // The player's live record of the session goes with it.
     if (own && !session_report_.empty())
         DeleteFileW(live_session_path(session_report_).c_str());
@@ -1355,6 +1859,10 @@ void LauncherWindow::show_last_session(const PlayerReport& report) {
         folder = "joueur\\sessions\\" + report.session;
     auto line =
         session_line(report.result, report.code, report.message, folder);
+    // The English line sends the player to the log: the reason is there.
+    if (context_.updater.log != nullptr && report.result == "refused")
+        context_.updater.log->line("last session refused: " + report.code +
+                                   " " + report.message);
     last_session_fr_ = std::move(line.fr);
     last_session_en_ = std::move(line.en);
     state_.last_session = {last_session_fr_, last_session_en_};
@@ -1803,6 +2311,14 @@ LRESULT CALLBACK LauncherWindow::procedure(HWND window, UINT message,
 }
 
 LRESULT LauncherWindow::handle(UINT message, WPARAM wparam, LPARAM lparam) {
+    // A nested message loop keeps paints and system notifications flowing.
+    // It must not re-enter Play (including through controller polling).
+    if (preparing_shaders_) {
+        if (message == WM_KEYDOWN || message == WM_LBUTTONDOWN ||
+            message == WM_MOUSEWHEEL ||
+            (message == WM_TIMER && wparam == kPadTimer))
+            return 0;
+    }
     switch (message) {
     case WM_SIZE:
         if (hwnd_target_)
@@ -2022,6 +2538,7 @@ int LauncherWindow::run() {
     // Play waits for the player's check, which starts with the window.
     state_.play_available = false;
     state_.play_reason = kChecking;
+    load_history();
     if (const auto last = last_session(context_.root))
         show_last_session(*last);
     state_.update.installed = to_string(context_.installed);
@@ -2188,6 +2705,11 @@ bool LauncherWindow::render_to_png(const PreviewRequest& request,
     preview_stage_ = request.trial_stage;
     state_.trial_welcome = {preview_welcome_.fr, preview_welcome_.en};
     state_.trial_stage = {preview_stage_.fr, preview_stage_.en};
+    history_ = request.history;
+    now_ms_ = request.now_ms;
+    if (request.controller)
+        pad_index_ = 0;
+    declare_launcher_capabilities();
     last_session_fr_ = request.last_session.fr;
     last_session_en_ = request.last_session.en;
     state_.last_session = {last_session_fr_, last_session_en_};

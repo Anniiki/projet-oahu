@@ -3,8 +3,11 @@
 // the options passed to a target, navigation with keyboard or controller
 // inputs, update lines and the launcher's language.
 
+#include "../../src/launcher/shader_preparation.hpp"
 #include "tdur/launcher/options.hpp"
+#include "tdur/launcher/play_history.hpp"
 #include "tdur/launcher/player.hpp"
+#include "tdur/launcher/presence_session.hpp"
 #include "tdur/launcher/system_preferences.hpp"
 #include "tdur/launcher/ui_model.hpp"
 
@@ -20,6 +23,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <windows.h>
 
 namespace {
 
@@ -246,8 +250,8 @@ void test_applied_options() {
         "greyed with the reason until the player mode applies them");
     Capabilities full = playable;
     full.names.insert(full.names.end(),
-                      {"display-resolution", "graphics-settings", "frame-cap",
-                       "game-language"});
+                      {"display-resolution", "graphics-settings",
+                       "frame-cap-choice", "game-language"});
     expect(option_state(*antialiasing, Target::retail_166a, full).enabled &&
                option_state(*cap, Target::retail_166a, full).enabled,
            "active once the player mode declares them");
@@ -388,7 +392,7 @@ void test_video_options() {
            "the refresh rate is a line of information");
     Capabilities older;
     older.names = {"play", "graphics-settings", "display-resolution",
-                   "frame-cap", "game-language"};
+                   "frame-cap-choice", "game-language"};
     const auto greyed = option_state(*detail, Target::retail_166a, older);
     bool older_passed = false;
     for (const auto& option : resolve_for(Target::retail_166a, values, older))
@@ -403,6 +407,41 @@ void test_video_options() {
            "an older player mode never receives them");
     Capabilities current = older;
     current.names.push_back("graphics-detail");
+    {
+        auto capable = current;
+        auto enabled = values;
+        auto active = [&](const auto& caps) {
+            const auto list = resolve_for(Target::retail_166a, enabled, caps);
+            for (const auto& item : list)
+                if (item.id == "display.direct")
+                    return item.value == "on";
+            return false;
+        };
+        auto trial = current;
+        trial.names.push_back("native-client");
+        const auto text = [&](const auto& caps) {
+            const auto resolved =
+                resolve_for(Target::retail_166a, enabled, caps);
+            return write_target_options(Target::retail_166a, resolved);
+        };
+        const auto ordinary = text(current);
+        expect(text(trial) == ordinary &&
+                   enabled.set("gameplay.native", "on") &&
+                   text(current) == ordinary,
+               "native trial requires opt-in and capability");
+        const auto selected = resolve_for(Target::retail_166a, enabled, trial);
+        expect(selected.size() == 1 &&
+                   selected.front().id == "gameplay.native" &&
+                   selected.front().value == "on",
+               "native trial alone");
+        expect(enabled.set("gameplay.native", "off") && text(trial) == ordinary,
+               "retail options unchanged");
+        capable.names.push_back("direct-cache");
+        expect(!active(capable), "direct disabled by default");
+        expect(enabled.set("display.direct", "on") && !active(older) &&
+                   active(capable),
+               "direct requires compatible player and opt-in");
+    }
     std::map<std::string, std::string, std::less<>> passed;
     for (const auto& option : resolve_for(Target::retail_166a, values, current))
         passed.emplace(option.id, option.value);
@@ -739,12 +778,110 @@ void test_sessions() {
                      "D:\\ProjetOahu\\joueur\\sessions\\s1");
     expect(refused.fr == "Dernière session refusée : La DLL est refusée. "
                          "Dossier : D:\\ProjetOahu\\joueur\\sessions\\s1" &&
-               refused.en == "Last session refused (dll-refused). Folder: "
+               refused.en == "Last session refused. A required library was "
+                             "rejected. (dll-refused) Folder: "
                              "D:\\ProjetOahu\\joueur\\sessions\\s1",
            "session: a refusal gives the player's reason and the folder");
     expect(session_line("refused", "dll-refused", "", "").fr ==
                "Dernière session refusée (dll-refused).",
            "session: a refusal without words gives its code");
+    expect(player_refusal_en("") == "Check the launcher logs for details.",
+           "empty refusal: no empty parentheses");
+    expect(session_line("refused", "new-code", "Motif", "").en ==
+               "Last session refused. Check the launcher logs for details. "
+               "(new-code)",
+           "unknown refusal: keep the code without guessing");
+    expect(session_line("refused", "no-launcher-report", "", "").en ==
+                   "Last session: stopped without a record." &&
+               session_line("refused", "startup-failed", "", "").en ==
+                   "Last session: the game could not start.",
+           "fixed session messages still take precedence");
+    expect(player_refusal_en("player-missing") ==
+               "The player app is missing. (player-missing)",
+           "player refusal: player-missing");
+    expect(player_refusal_en("player-not-started") ==
+               "The player app could not start. (player-not-started)",
+           "player refusal: player-not-started");
+    expect(player_refusal_en("player-no-report") ==
+               "The player app sent no report. (player-no-report)",
+           "player refusal: player-no-report");
+    expect(player_refusal_en("dll-refused") ==
+               "A required library was rejected. (dll-refused)",
+           "player refusal: dll-refused");
+    expect(player_refusal_en("game-not-found") ==
+               "The game folder was not found. (game-not-found)",
+           "player refusal: game-not-found");
+    expect(player_refusal_en("game-not-supported") ==
+               "Only the PC version 1.66 A is supported. (game-not-supported)",
+           "player refusal: game-not-supported");
+    expect(player_refusal_en("game-not-local") ==
+               "The game folder is on a network or behind a link. "
+               "(game-not-local)",
+           "player refusal: game-not-local");
+    expect(player_refusal_en("game-has-links") ==
+               "The game folder contains links. (game-has-links)",
+           "player refusal: game-has-links");
+    expect(player_refusal_en("game-running") ==
+               "Close the game and try again. (game-running)",
+           "player refusal: game-running");
+    expect(player_refusal_en("already-running") ==
+               "The preview is already running. (already-running)",
+           "player refusal: already-running");
+    expect(player_refusal_en("not-enough-space") ==
+               "Free up space on the installation drive. (not-enough-space)",
+           "player refusal: not-enough-space");
+    expect(player_refusal_en("not-installed") ==
+               "The preview is not installed here. (not-installed)",
+           "player refusal: not-installed");
+    expect(player_refusal_en("copy-damaged") ==
+               "The game copy needs repair. (copy-damaged)",
+           "player refusal: copy-damaged");
+    expect(player_refusal_en("copy-inventory") ==
+               "The game copy could not be verified. (copy-inventory)",
+           "player refusal: copy-inventory");
+    expect(player_refusal_en("program-damaged") ==
+               "The program files failed verification. (program-damaged)",
+           "player refusal: program-damaged");
+    expect(player_refusal_en("program-missing") ==
+               "Required program files are missing. (program-missing)",
+           "player refusal: program-missing");
+    expect(player_refusal_en("version-mismatch") ==
+               "The installed versions do not match. (version-mismatch)",
+           "player refusal: version-mismatch");
+    expect(
+        player_refusal_en("options-refused") ==
+            "Update the preview or choose another language. (options-refused)",
+        "player refusal: options-refused");
+    expect(player_refusal_en("profile-has-links") ==
+               "The profile contains links. (profile-has-links)",
+           "player refusal: profile-has-links");
+    expect(player_refusal_en("documents-not-local") ==
+               "The Documents folder is on a network or behind a link. "
+               "(documents-not-local)",
+           "player refusal: documents-not-local");
+    expect(player_refusal_en("root-not-private") ==
+               "The installation folder is not private. (root-not-private)",
+           "player refusal: root-not-private");
+    expect(player_refusal_en("root-refused") ==
+               "The installation folder was rejected. (root-refused)",
+           "player refusal: root-refused");
+    expect(player_refusal_en("trial-refused") ==
+               "Check the launcher logs before retrying. (trial-refused)",
+           "player refusal: trial-refused");
+    expect(player_refusal_en("no-root") ==
+               "About 8 GB free on a local drive is needed. (no-root)",
+           "player refusal: no-root");
+    expect(player_refusal_en("busy") == "Another preview operation is running. "
+                                        "Try again when it ends. (busy)",
+           "player refusal: busy");
+    expect(player_refusal_en("record-root-mismatch") ==
+               "The preview folder was moved. Put it back where it was. "
+               "(record-root-mismatch)",
+           "player refusal: record-root-mismatch");
+    expect(player_refusal_en("record-invalid") ==
+               "Uninstall the preview, keeping your progress, then reinstall "
+               "it. (record-invalid)",
+           "player refusal: record-invalid");
     const auto alarm = session_line("alarm", "originals-changed", "Alarme.",
                                     "D:\\ProjetOahu\\joueur\\sessions\\s2");
     expect(alarm.fr.find("sauvegardes d'origine") != std::string::npos &&
@@ -1101,13 +1238,136 @@ void test_trials_model() {
     const auto refused = trial_session_line("refused", "trial-refused",
                                             "un essai est encore en cours");
     expect(refused.fr == "Le dernier essai n'a pas pu démarrer : un essai est "
-                         "encore en cours",
+                         "encore en cours" &&
+               refused.en == "The last trial could not start. Check the "
+                             "launcher logs before retrying. "
+                             "(trial-refused)",
            "trials: a refusal in the trial launcher's words");
 }
 
+// The games played: their days, their total, what is refused.
+void test_play_history() {
+    constexpr std::uint64_t kDay = 86400000ull;
+    constexpr std::uint64_t now = 1798146000000ull; // 2026-12-24, 21:00 UTC
+    PlayHistory history;
+    expect(!history.add({now, 59, "x"}) && history.last() == nullptr,
+           "history: under a minute is not a game");
+    history.add({now - 8 * kDay, 3600, "Old"});
+    history.add({now - kDay, 1800, "Yesterday \"GT\""});
+    history.add({now - 3600000, 4500, "Zo\xC3\xA9"});
+    const auto days = history.last_days(now, 0);
+    expect(days[6] == 4500 && days[5] == 1800 && days[0] == 0 &&
+               history.total_seconds == 9900,
+           "history: seven days, today last, everything in the total");
+    // 21:00 UTC is already the next day three hours further east.
+    expect(history.last_days(now, 180)[6] == 0 &&
+               history.last_days(now, 180)[5] == 4500 + 1800 &&
+               weekday_of(local_day(now, 0)) == 4 &&
+               weekday_of(local_day(now, 180)) == 5,
+           "history: days follow the computer's clock");
+    const auto read = PlayHistory::read(history.write());
+    expect(read && read->write() == history.write() &&
+               read->games.size() == 3 && read->last()->car == "Zo\xC3\xA9",
+           "history: read back as written");
+    for (const std::string_view bad :
+         {"", "[]", R"({"schema":2,"total_seconds":0,"games":[]})",
+          R"({"schema":1,"games":[]})",
+          R"({"schema":1,"total_seconds":0,"games":[{"start_ms":1}]})",
+          R"({"schema":1,"total_seconds":-1,"games":[]})"})
+        expect(!PlayHistory::read(bad), "history: another file is refused");
+    PlayHistory many;
+    for (std::size_t i = 0; i < kPlayHistoryLimit + 5; ++i)
+        many.add({now + i, 60, std::string(200, 'a')});
+    const auto text = many.write();
+    expect(many.games.size() == kPlayHistoryLimit &&
+               many.games.front().start_ms == now + 5 &&
+               many.total_seconds == (kPlayHistoryLimit + 5) * 60 &&
+               text.size() <= kPlayHistoryBytes && PlayHistory::read(text),
+           "history: bounded, and its fullest file is read back");
+    expect(duration_text(59) == "0 min" && duration_text(720) == "12 min" &&
+               duration_text(3900) == "1 h 05",
+           "history: durations");
+    expect(day_text(now, now, 0, true) == "aujourd'hui" &&
+               day_text(now - kDay, now, 0, true) == "hier" &&
+               day_text(now - 3 * kDay, now, 0, false) == "3 days ago",
+           "history: days in words");
+}
+
+// The presence speaks the user's language, whatever the launcher speaks.
+void test_presence_language() {
+    using tdur::presence::Language;
+    const std::vector<std::string> spanish{"es-ES", "en-US"};
+    const std::vector<std::string> dutch{"nl-BE", "de-DE"};
+    expect(
+        presence_language("fr", spanish) == Language::french &&
+            presence_language("auto", spanish) == Language::spanish &&
+            presence_language("auto", dutch) == Language::german &&
+            presence_language("auto", {}) == Language::english &&
+            presence_language("auto", std::vector<std::string>{"RU", "fr"}) ==
+                Language::russian,
+        "presence: its language");
+}
+
+// The project's links are reached without a mouse.
+void test_about_links() {
+    UiState state;
+    state.page = Page::about;
+    OptionValues values;
+    Capabilities capabilities;
+    const auto rows = rows_of(state);
+    expect(rows.size() == 3 && rows[1].kind == RowKind::community &&
+               rows[2].kind == RowKind::source_code,
+           "about: the two links");
+    handle_input(state, Input::down, values, capabilities);
+    expect(handle_input(state, Input::activate, values, capabilities).kind ==
+               EffectKind::open_community,
+           "about: the community from a controller");
+    handle_input(state, Input::down, values, capabilities);
+    expect(handle_input(state, Input::activate, values, capabilities).kind ==
+               EffectKind::open_source_code,
+           "about: the source code from a controller");
+}
+
+LRESULT CALLBACK record_progress(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_APP + 2) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, static_cast<LONG_PTR>(w));
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, w, l);
+}
+
+void test_shader_messages() {
+    WNDCLASSW cls{};
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpfnWndProc = record_progress;
+    cls.lpszClassName = L"PreparationMessageTest";
+    expect(RegisterClassW(&cls) != 0, "register message-only class");
+    HWND hwnd = CreateWindowExW(0, cls.lpszClassName, nullptr, 0, 0, 0, 0, 0,
+                                HWND_MESSAGE, nullptr, cls.hInstance, nullptr);
+    expect(hwnd && PostMessageW(hwnd, WM_APP + 2, 71, 0), "queue notification");
+    expect(pump_preparation_messages() &&
+               GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 71,
+           "dispatch owner messages while preparing");
+    PostQuitMessage(27);
+    MSG msg{};
+    expect(!pump_preparation_messages() &&
+               PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) &&
+               msg.wParam == 27,
+           "keep quit for outer loop");
+    DestroyWindow(hwnd);
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+    // CLI must not enter the UI loop or initialize an apartment, even when
+    // called from a thread with a pending quit message.
+    PostQuitMessage(31);
+    expect(!prepare_direct_renderer({}, nullptr), "CLI rejects missing source");
+    expect(PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) &&
+               msg.wParam == 31,
+           "CLI does not run a dialog loop");
+}
 } // namespace
 
 int main() {
+    test_shader_messages();
     test_table();
     test_defaults_and_states();
     test_values();
@@ -1125,6 +1385,9 @@ int main() {
     test_sessions();
     test_uninstall_page();
     test_language();
+    test_play_history();
+    test_presence_language();
+    test_about_links();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -110,7 +110,7 @@ OptionValues read_option_values(const std::filesystem::path& root);
 std::optional<std::filesystem::path>
 write_play_options(const std::filesystem::path& root, Target target,
                    const OptionValues& values, const Capabilities& capabilities,
-                   std::string& error);
+                   std::string& error, void* progress_owner = nullptr);
 
 // The player reads "changed" in its options file.
 inline constexpr std::string_view kLaunchChangesCapability = "launch-changes";

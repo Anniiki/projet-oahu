@@ -23,6 +23,19 @@ namespace tdur::render::d3d9sm2 {
 // D3D12 requires outside of its experimental mode.
 [[nodiscard]] bool dxil_container_signed(std::span<const std::byte> blob);
 
+// System32 only, compiled for the equivalent shader model 5.1 profile.
+class FxcCompiler {
+  public:
+    static std::expected<FxcCompiler, std::string> load();
+    std::expected<std::vector<std::byte>, std::string>
+    compile(std::string_view hlsl, std::string_view target,
+            std::span<const std::pair<std::string, std::string>> defines = {})
+        const;
+
+  private:
+    explicit FxcCompiler(void* proc) : compile_(proc) {}
+    void* compile_;
+};
 class DxcCompiler {
   public:
     // Loads dxil.dll then dxcompiler.dll from `directory` (process lifetime).

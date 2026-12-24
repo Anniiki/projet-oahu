@@ -9,25 +9,43 @@ struct ModeText {
     int mode;
     std::string_view fr;
     std::string_view en;
+    std::string_view es;
+    std::string_view it;
+    std::string_view de;
+    std::string_view ru;
 };
 
 // Current display policy.
 constexpr ModeText kModes[] = {
-    {1, "Conduite libre", "Free ride"},
-    {2, "Sur la carte", "On the map"},
-    {4, "En boutique (concession ou location)", "Shopping for a car"},
-    {5, "En épreuve", "In a race"},
-    {7, "En boutique", "Shopping"},
-    {8, "Défi instantané", "Instant challenge"},
-    {9, "Essai d'une voiture", "Test drive"},
-    {10, "Au garage", "In the garage"},
-    {11, "À la maison", "At home"},
-    {16, "En boutique", "Shopping"},
-    {17, "En boutique", "Shopping"},
-    {21, "En boutique", "Shopping"},
+    {1, "Conduite libre", "Free ride", "Carrera libre", "Free ride",
+     "Freie Fahrt", "Свободная езда"},
+    {2, "Sur la carte", "On the map", "En el mapa", "Sulla mappa",
+     "Auf der Karte", "На карте"},
+    {4, "En boutique (concession ou location)", "Shopping for a car",
+     "Buscando coche", "Cerca un'auto", "Beim Autokauf", "Выбирает машину"},
+    {5, "En épreuve", "In a race", "En carrera", "In gara", "Im Rennen",
+     "В гонке"},
+    {7, "En boutique", "Shopping", "De compras", "In negozio", "Beim Einkaufen",
+     "В магазине"},
+    {8, "Défi instantané", "Instant challenge", "Reto instantáneo",
+     "Sfida immediata", "Sofort-Herausforderung", "Мгновенный вызов"},
+    {9, "Essai d'une voiture", "Test drive", "Prueba de coche", "Prova auto",
+     "Probefahrt", "Тест-драйв"},
+    {10, "Au garage", "In the garage", "En el garaje", "In garage",
+     "In der Garage", "В гараже"},
+    {11, "À la maison", "At home", "En casa", "A casa", "Zu Hause", "Дома"},
+    {16, "En boutique", "Shopping", "De compras", "In negozio",
+     "Beim Einkaufen", "В магазине"},
+    {17, "En boutique", "Shopping", "De compras", "In negozio",
+     "Beim Einkaufen", "В магазине"},
+    {21, "En boutique", "Shopping", "De compras", "In negozio",
+     "Beim Einkaufen", "В магазине"},
 };
-constexpr ModeText kMenus{0, "Dans les menus", "In the menus"};
-constexpr ModeText kPlaying{kUnknownMode, "En jeu", "Playing"};
+constexpr ModeText kMenus{
+    0,          "Dans les menus", "In the menus", "En los menús",
+    "Nei menu", "In den Menüs",   "В меню"};
+constexpr ModeText kPlaying{kUnknownMode, "En jeu",   "Playing", "Jugando",
+                            "In gioco",   "Im Spiel", "В игре"};
 
 const ModeText& text_of(int mode) {
     if (mode == kUnknownMode)
@@ -53,7 +71,21 @@ std::string cut(std::string_view text) {
 
 std::string_view mode_text(int mode, Language language) {
     const auto& entry = text_of(mode);
-    return language == Language::french ? entry.fr : entry.en;
+    switch (language) {
+    case Language::french:
+        return entry.fr;
+    case Language::english:
+        return entry.en;
+    case Language::spanish:
+        return entry.es;
+    case Language::italian:
+        return entry.it;
+    case Language::german:
+        return entry.de;
+    case Language::russian:
+        return entry.ru;
+    }
+    return entry.en;
 }
 
 bool shows_car(int mode) {

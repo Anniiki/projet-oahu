@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <format>
 
 namespace tdur::render::d3d9dev {
@@ -367,6 +368,43 @@ fvf_declaration(DWORD fvf) {
     return out;
 }
 
+bool converted_vertex_type(BYTE type) {
+    switch (type) {
+    case D3DDECLTYPE_UBYTE4:
+    case D3DDECLTYPE_SHORT2:
+    case D3DDECLTYPE_SHORT4:
+    case D3DDECLTYPE_DEC3N:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::array<float, 4> convert_vertex_value(const std::byte* p, BYTE type) {
+    std::array<float, 4> dst;
+    if (type == D3DDECLTYPE_UBYTE4) {
+        for (std::size_t j = 0; j < 4; ++j)
+            dst[j] = float(std::to_integer<unsigned char>(p[j]));
+    } else if (type == D3DDECLTYPE_DEC3N) {
+        // Three signed ten-bit fields over 511, w is 1.
+        std::uint32_t v = 0;
+        std::memcpy(&v, p, sizeof(v));
+        for (std::size_t j = 0; j < 3; ++j) {
+            const auto field =
+                static_cast<std::int32_t>((v >> (10 * j)) & 1023U);
+            const auto value = field >= 512 ? field - 1024 : field;
+            dst[j] = std::max(float(value) / 511.0F, -1.0F);
+        }
+        dst[3] = 1.0F;
+    } else {
+        std::int16_t v[4]{0, 0, 0, 1};
+        std::memcpy(v, p, type == D3DDECLTYPE_SHORT4 ? 8U : 4U);
+        for (std::size_t j = 0; j < 4; ++j)
+            dst[j] = float(v[j]);
+    }
+    return dst;
+}
+
 std::expected<std::vector<d3d12core::VertexElement>, std::string>
 convert_declaration(std::span<const D3DVERTEXELEMENT9> elements) {
     std::vector<d3d12core::VertexElement> out;
@@ -380,10 +418,8 @@ convert_declaration(std::span<const D3DVERTEXELEMENT9> elements) {
         if (e.Method != D3DDECLMETHOD_DEFAULT) {
             return std::unexpected(std::format("decl method {}", e.Method));
         }
-        // Raw integer formats need an explicit conversion into float4.
-        const bool raw = e.Type == D3DDECLTYPE_UBYTE4 ||
-                         e.Type == D3DDECLTYPE_SHORT2 ||
-                         e.Type == D3DDECLTYPE_SHORT4;
+        // These integer formats need an explicit conversion into float4.
+        const bool raw = converted_vertex_type(e.Type);
         const auto format = raw ? std::optional{DXGI_FORMAT_R32G32B32A32_FLOAT}
                                 : vertex_format(e.Type);
         if (!format) {
@@ -755,5 +791,211 @@ void fan_indices(std::uint32_t primitives, std::uint16_t* out) {
         out[3 * i + 2] = static_cast<std::uint16_t>(i + 2);
     }
 }
+
+std::expected<FixedFunction, std::string>
+fixed_function(const RenderStates& states, const StageStates& stages,
+               std::span<const D3DVERTEXELEMENT9> elements, bool textured) {
+    const auto refused = [](std::string detail) {
+        return std::unexpected("fixed-function " + std::move(detail));
+    };
+    FixedFunction result;
+    bool position = false;
+    bool diffuse = false;
+    bool texcoord = false;
+    bool specular = false;
+    for (const auto& e : elements) {
+        if (e.Stream != 0 || e.UsageIndex != 0) {
+            specular =
+                specular || (e.Stream != 0xff && e.Usage == D3DDECLUSAGE_COLOR);
+            continue;
+        }
+        switch (e.Usage) {
+        case D3DDECLUSAGE_POSITIONT:
+            result.transformed = true;
+            position = e.Type == D3DDECLTYPE_FLOAT4;
+            break;
+        case D3DDECLUSAGE_POSITION:
+            position = e.Type == D3DDECLTYPE_FLOAT3;
+            break;
+        case D3DDECLUSAGE_COLOR:
+            diffuse = e.Type == D3DDECLTYPE_D3DCOLOR;
+            break;
+        case D3DDECLUSAGE_TEXCOORD:
+            texcoord = e.Type == D3DDECLTYPE_FLOAT2;
+            break;
+        default:
+            break;
+        }
+    }
+    if (!position || !diffuse || !texcoord) {
+        return refused(std::format("vertex position={} diffuse={} texcoord={}",
+                                   position, diffuse, texcoord));
+    }
+    const auto& s0 = stages[0];
+    const auto diffuse_argument = [](DWORD argument) {
+        // At stage 0 the current colour is the diffuse colour.
+        return argument == D3DTA_DIFFUSE || argument == D3DTA_CURRENT;
+    };
+    const auto modulates = [&](DWORD operation, DWORD first, DWORD second) {
+        return operation == D3DTOP_MODULATE &&
+               ((first == D3DTA_TEXTURE && diffuse_argument(second)) ||
+                (second == D3DTA_TEXTURE && diffuse_argument(first)));
+    };
+    if (!textured ||
+        !modulates(s0[D3DTSS_COLOROP], s0[D3DTSS_COLORARG1],
+                   s0[D3DTSS_COLORARG2]) ||
+        !modulates(s0[D3DTSS_ALPHAOP], s0[D3DTSS_ALPHAARG1],
+                   s0[D3DTSS_ALPHAARG2]) ||
+        s0[D3DTSS_TEXCOORDINDEX] != 0 ||
+        s0[D3DTSS_TEXTURETRANSFORMFLAGS] != D3DTTFF_DISABLE ||
+        s0[D3DTSS_RESULTARG] == D3DTA_TEMP ||
+        stages[1][D3DTSS_COLOROP] != D3DTOP_DISABLE) {
+        return refused(std::format(
+            "stages texture={} color={}/{}/{} alpha={}/{}/{} next={}", textured,
+            s0[D3DTSS_COLOROP], s0[D3DTSS_COLORARG1], s0[D3DTSS_COLORARG2],
+            s0[D3DTSS_ALPHAOP], s0[D3DTSS_ALPHAARG1], s0[D3DTSS_ALPHAARG2],
+            stages[1][D3DTSS_COLOROP]));
+    }
+    if (!result.transformed && states[D3DRS_LIGHTING] != 0) {
+        return refused("lighting");
+    }
+    if (states[D3DRS_FOGENABLE] != 0) {
+        return refused("fog");
+    }
+    if (specular && states[D3DRS_SPECULARENABLE] != 0) {
+        return refused("specular");
+    }
+    if (!result.transformed && (states[D3DRS_CLIPPLANEENABLE] & 0x3fU) != 0) {
+        return refused("clip planes");
+    }
+    return result;
+}
+
+bool depth_only(const RenderStates& states, bool one_target) {
+    return one_target && (states[D3DRS_COLORWRITEENABLE] & 0xfU) == 0 &&
+           pixel_variant(states) == d3d12core::ProgramVariant::base;
+}
+
+std::string half_program(bool vertex, const RenderStates& states, DWORD fvf) {
+    return std::format(
+        "{} program only fvf={:x} write={:x} z={}/{} stencil={} blend={}",
+        vertex ? "vertex" : "pixel", fvf, states[D3DRS_COLORWRITEENABLE],
+        states[D3DRS_ZENABLE], states[D3DRS_ZWRITEENABLE],
+        states[D3DRS_STENCILENABLE], states[D3DRS_ALPHABLENDENABLE]);
+}
+
+FixedVertexConstants fixed_vertex_constants(const D3DMATRIX& world,
+                                            const D3DMATRIX& view,
+                                            const D3DMATRIX& projection,
+                                            const D3DVIEWPORT9& viewport) {
+    const auto product = [](const D3DMATRIX& a, const D3DMATRIX& b) {
+        D3DMATRIX r{};
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) {
+                for (int k = 0; k < 4; ++k) {
+                    r.m[i][j] += a.m[i][k] * b.m[k][j];
+                }
+            }
+        }
+        return r;
+    };
+    const auto all = product(product(world, view), projection);
+    FixedVertexConstants c;
+    for (std::size_t i = 0; i < 4; ++i) {
+        for (std::size_t j = 0; j < 4; ++j) {
+            c.transform[i][j] = all.m[i][j];
+        }
+    }
+    const float range = viewport.MaxZ - viewport.MinZ;
+    c.viewport = {static_cast<float>(viewport.X),
+                  static_cast<float>(viewport.Y),
+                  viewport.Width != 0 ? 2.0F / viewport.Width : 0.0F,
+                  viewport.Height != 0 ? 2.0F / viewport.Height : 0.0F};
+    c.depth = {viewport.MinZ, range > 0.0F ? 1.0F / range : 0.0F, 0.0F, 0.0F};
+    return c;
+}
+
+const char kFixedFunctionHlsl[] = R"(
+#ifndef D3D9_ALPHA_TEST
+#define D3D9_ALPHA_TEST 0
+#endif
+cbuffer fixed_vertex : register(b0) {
+    float4 transform[4];
+    float4 view;
+    float4 depth;
+};
+cbuffer d3d9_fixed_state : register(b2) {
+    float4 d3d9_half_pixel;
+    float4 d3d9_clip_planes[6];
+    uint d3d9_clip_mask;
+    uint d3d9_alpha_func;
+    float d3d9_alpha_ref;
+    uint d3d9_fog_mode;
+    float4 d3d9_fog_color;
+    float4 d3d9_fog_params;
+};
+struct Varying {
+    float4 pos : SV_Position;
+    float4 colour : COLOR0;
+    float2 uv : TEXCOORD0;
+};
+Varying vsTransformed(float4 p : POSITIONT, float4 colour : COLOR0,
+                      float2 uv : TEXCOORD0) {
+    Varying o;
+    const float w = p.w != 0.0 ? 1.0 / p.w : 1.0;
+    const float x = (p.x - view.x) * view.z - 1.0;
+    const float y = 1.0 - (p.y - view.y) * view.w;
+    o.pos = float4(x, y, saturate((p.z - depth.x) * depth.y), 1.0) * w;
+    o.pos.xy += d3d9_half_pixel.xy * o.pos.w;
+    o.colour = colour;
+    o.uv = uv;
+    return o;
+}
+Varying vsPosition(float3 p : POSITION, float4 colour : COLOR0,
+                   float2 uv : TEXCOORD0) {
+    Varying o;
+    o.pos = p.x * transform[0] + p.y * transform[1] + p.z * transform[2] +
+            transform[3];
+    o.pos.xy += d3d9_half_pixel.xy * o.pos.w;
+    o.colour = colour;
+    o.uv = uv;
+    return o;
+}
+Texture2D<float4> image : register(t0);
+SamplerState image_sampler : register(s0);
+#if D3D9_ALPHA_TEST
+bool alpha_pass(float alpha) {
+    const uint f = d3d9_alpha_func;
+    const float a = round(saturate(alpha) * 255.0);
+    const float r = d3d9_alpha_ref;
+    bool kept = a >= r;
+    if (f == 0u || f == 8u) {
+        kept = true;
+    } else if (f == 1u) {
+        kept = false;
+    } else if (f == 2u) {
+        kept = a < r;
+    } else if (f == 3u) {
+        kept = a == r;
+    } else if (f == 4u) {
+        kept = a <= r;
+    } else if (f == 5u) {
+        kept = a > r;
+    } else if (f == 6u) {
+        kept = a != r;
+    }
+    return kept;
+}
+#endif
+float4 psModulate(Varying i) : SV_Target0 {
+    const float4 result = image.Sample(image_sampler, i.uv) * i.colour;
+#if D3D9_ALPHA_TEST
+    if (!alpha_pass(result.a)) {
+        discard;
+    }
+#endif
+    return result;
+}
+)";
 
 } // namespace tdur::render::d3d9dev

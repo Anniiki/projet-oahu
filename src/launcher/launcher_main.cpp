@@ -19,6 +19,7 @@
 
 #if !defined(TDUR_LAUNCHER_FIXTURE)
 #include "tdur/launcher/install_root.hpp"
+#include "tdur/render/d3d9sm2/cache.hpp"
 #include "ui_window.hpp"
 #endif
 
@@ -698,6 +699,7 @@ int command_uninstall(const Arguments& arguments) {
             return usage(error);
         }
         request.places = *places;
+        request.shader_programs = tdur::render::d3d9sm2::player_cache_root();
         WindowContext context;
         context.root = request.root;
         context.uninstall = UninstallPhase::running;

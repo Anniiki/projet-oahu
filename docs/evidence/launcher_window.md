@@ -5,7 +5,8 @@ and the signed update workflow. These are new components of the project.
 
 Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
 `src/launcher/options.cpp`, `src/launcher/ui_model.cpp`,
-`src/launcher/ui_window.cpp`, `src/launcher/launcher_main.cpp`.
+`src/launcher/ui_window.cpp`, `src/launcher/ui_art.cpp`,
+`src/launcher/play_history.cpp`, `src/launcher/launcher_main.cpp`.
 
 ## Window
 
@@ -22,6 +23,24 @@ Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
   on an option selects it and shows its explanation, the arrows beside the
   value change it, and the wheel moves the selection; rows scroll so that
   the selected one stays visible.
+- Home shows a picture, Play and the last car driven, the news, the update
+  row, the play time of the last seven days, the last game, and the state of
+  the game copy, the controller and the Discord status. Only Play and the
+  update row take the focus. The Discord line answers a click; a controller
+  finds the same setting in Preferences.
+- The picture and the mark are drawn by the code (`ui_art.cpp`): no image
+  file, nothing from the game. The icons of the pages are those of the
+  Windows font "Segoe MDL2 Assets".
+- Two links, the project's Discord and its page on GitHub, open in the
+  user's browser and only when asked: at the foot of the page list, and as
+  rows of the About page for a controller. In a window too short for them,
+  they stay on the About page only.
+- The games played are kept in `etat\parties.json`, on this computer only:
+  start, length and last car, the four hundred most recent, and a total. A
+  game counts from the moment the player mode names it until its session
+  ends, if it lasts a minute or more. The car is the last one the mod
+  published while driving. A file that cannot be read again is left alone
+  and nothing is recorded until it is set aside.
 - One window per installation; the first size never exceeds the work area
   of the screen.
 - The launcher follows the first supported language in the Windows

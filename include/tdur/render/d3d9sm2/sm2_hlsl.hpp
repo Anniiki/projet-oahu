@@ -1,7 +1,7 @@
 #pragma once
 
-// Translator of decoded Direct3D 9 programs to HLSL for DXC (shader model
-// 6.0, HLSL 2018 rules). New platform code written for the project; it emits
+// Translator of decoded Direct3D 9 programs to HLSL for FXC 5.1 and DXC 6.0.
+// New platform code written for the project. It emits
 // text derived from the caller's program and keeps nothing of it.
 //
 // Binding contract of the generated text (new policy of this project):
@@ -11,8 +11,8 @@
 //   t#, s# keep the D3D9 sampler number.
 // D3D9 fixed-function semantics emulated in the text: half-pixel offset,
 // user clip planes as SV_ClipDistance, alpha test, fog of SM2 pixel programs,
-// saturation of SM2 vertex colors. The macro D3D9_SHADOW_SAMPLERS (bit per
-// 2D sampler, default 0) turns a sampler into a depth comparison. Alpha test
+// saturation of SM2 vertex colors. Defining D3D9_SHADOW_SLOT_n
+// for a 2D sampler n turns a sampler into a depth comparison. Alpha test
 // (D3D9_ALPHA_TEST) and clip planes (D3D9_CLIP_PLANES) are variants, 0 by
 // default: the default pixel program has no discard unless it uses texkill,
 // the default vertex program writes no clip distance.
@@ -52,7 +52,7 @@ void main(point V input[1],inout TriangleStream<V> output){
 )";
 
 // Bumped whenever the generated text changes; part of every cache path.
-inline constexpr std::uint32_t kTranslatorVersion = 2;
+inline constexpr std::uint32_t kTranslatorVersion = 3;
 
 // Root constant buffer b2. Layout mirrored by the generated cbuffer.
 struct FixedState {

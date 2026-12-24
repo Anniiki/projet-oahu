@@ -75,10 +75,10 @@ int main() {
     compile(*dxc, fx::textured_ps20(), "ps_2_0 alpha test",
             {{"D3D9_ALPHA_TEST", "1"}});
     compile(*dxc, fx::textured_ps20(), "ps_2_0 shadow comparison",
-            {{"D3D9_SHADOW_SAMPLERS", "1"}});
+            {{"D3D9_SHADOW_SLOT_0", "1"}});
     compile(*dxc, fx::arithmetic_ps2x(), "ps_2_x arithmetic");
     compile(*dxc, fx::arithmetic_ps2x(), "ps_2_x shadow comparison",
-            {{"D3D9_SHADOW_SAMPLERS", "1"}});
+            {{"D3D9_SHADOW_SLOT_0", "1"}});
     compile(*dxc, fx::relative_vs11(), "vs_1_1 relative");
     compile(*dxc, fx::passthrough_vs30(), "vs_3_0");
     compile(*dxc, fx::passthrough_vs30(), "vs_3_0 clip planes",

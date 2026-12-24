@@ -123,11 +123,44 @@ double percentile(std::vector<double>& values, double fraction) {
     return values[rank - 1];
 }
 
+void WaitCensus::add(double interval, const FrameParts& parts) {
+    if (interval >= 0 && count_ < samples_.size())
+        samples_[count_++] = {interval, parts};
+}
+
+std::string WaitCensus::take(std::uint64_t block) {
+    if (!count_)
+        return {};
+    const auto rank = (99 * count_ + 99) / 100 - 1;
+    auto first = samples_.begin();
+    auto last = first + count_;
+    std::nth_element(first, first + rank, last,
+                     [](const Sample& a, const Sample& b) {
+                         return a.interval < b.interval;
+                     });
+    const auto& s = samples_[rank];
+    const auto& p = s.parts;
+    const auto work = std::max(0.0, s.interval - p.cap - p.dxgi - p.latency);
+    auto line = std::format(
+        "block={} intervals={} p99_us={:.0f} cap_us={:.0f} dxgi_us={:.0f} "
+        "latency_us={:.0f} work_us={:.0f} capture_us={:.0f} "
+        "resource_us={:.0f} pipeline_us={:.0f} "
+        "begin_us={:.0f} flush_us={:.0f}",
+        block, count_, s.interval, p.cap, p.dxgi, p.latency, work, p.capture,
+        p.resource, p.pipeline, p.begin, p.flush);
+    count_ = 0;
+    return line;
+}
+
 void CensusBlock::add_frame(double interval_us, std::uint64_t draws,
-                            bool foreground, double dev_us) {
-    dev_.push_back(dev_us);
+                            bool foreground, double dev_us, double present_us) {
+    present_.push_back(present_us);
+    if (dev_us >= 0.0) {
+        dev_.push_back(dev_us);
+    }
     if (interval_us >= 0.0) {
         intervals_.push_back(interval_us);
+        work_.push_back(std::max(0.0, interval_us - present_us));
         span_us_ += interval_us;
     }
     draws_.push_back(static_cast<double>(draws));
@@ -164,13 +197,19 @@ std::string CensusBlock::take_line(std::uint64_t block, const FrameCounters& d,
         "gpu_p95_us={:.0f} skipped={} refusals={} pipelines={} "
         "pipeline_us={} flushes={} barriers={} view_tables={} upload_kib={} "
         "readbacks={} stretch_draws={} hazards={} mapped_kib={} video_mib={} "
-        "dev_p50_us={:.0f} dev_p95_us={:.0f}",
+        "dev_p50_us={:.0f} dev_p95_us={:.0f} "
+        "present_p50_us={:.0f} present_p99_us={:.0f} work_p50_us={:.0f} "
+        "work_p99_us={:.0f}",
         block, frames, intervals, span_us_, fg_pct, iv50, iv95, iv99, ivmax,
         dr50, drmax, gpu_frames, gpu50, gpu95, d.skipped, d.refusals,
         d.pipelines, d.pipeline_us, d.flushes, d.barriers, d.view_tables,
         d.upload_bytes / 1024, d.readbacks, d.stretch_draws, d.hazards,
-        mapped_kib, video_mib, percentile(dev_, 0.5), percentile(dev_, 0.95));
+        mapped_kib, video_mib, percentile(dev_, 0.5), percentile(dev_, 0.95),
+        percentile(present_, 0.5), percentile(present_, 0.99),
+        percentile(work_, 0.5), percentile(work_, 0.99));
     dev_.clear();
+    present_.clear();
+    work_.clear();
     intervals_.clear();
     draws_.clear();
     gpu_.clear();

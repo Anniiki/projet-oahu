@@ -31,6 +31,18 @@ set_tests_properties(display_classic_hooks_reset_identity PROPERTIES TIMEOUT 60 
 add_test(NAME display_classic_hooks_wiring
     COMMAND tdur_display_hooks_test --stop-before-second-reset)
 set_tests_properties(display_classic_hooks_wiring PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+# Performance panel: figures, verdict, sizes and drawing, without a game.
+add_executable(tdur_perf_panel_test
+    "${TDUR_DISPLAY_HOOK_ROOT}/mod/tests/perf_panel_test.cpp"
+    "${TDUR_DISPLAY_HOOK_ROOT}/mod/src/perf_panel_core.cpp"
+    "${TDUR_DISPLAY_HOOK_ROOT}/mod/src/perf_panel_font.cpp")
+target_include_directories(tdur_perf_panel_test PRIVATE
+    "${TDUR_DISPLAY_HOOK_ROOT}/mod/include" "${TDUR_DISPLAY_HOOK_ROOT}/mod/src")
+target_link_libraries(tdur_perf_panel_test PRIVATE gdi32)
+target_compile_options(tdur_perf_panel_test PRIVATE
+    /std:c++latest /W4 /WX /permissive- /utf-8 /EHsc)
+add_test(NAME observation_perf_panel COMMAND tdur_perf_panel_test)
+set_tests_properties(observation_perf_panel PROPERTIES TIMEOUT 30)
 # Window operation and presentation request diagnostics, in memory only.
 add_executable(tdur_window_diagnostics_test
     "${TDUR_DISPLAY_HOOK_ROOT}/mod/tests/window_diagnostics_test.cpp")

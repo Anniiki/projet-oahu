@@ -1,4 +1,5 @@
 #include "tdur/launcher/player.hpp"
+#include "shader_preparation.hpp"
 
 #include "tdur/launcher/json.hpp"
 #include "tdur/launcher/platform.hpp"
@@ -371,8 +372,15 @@ launched_options(const fs::path& root, Target target, bool& known) {
 std::optional<fs::path> write_play_options(const fs::path& root, Target target,
                                            const OptionValues& values,
                                            const Capabilities& capabilities,
-                                           std::string& error) {
-    const auto resolved = resolve_for(target, values, capabilities);
+                                           std::string& error,
+                                           void* progress_owner) {
+    auto resolved = resolve_for(target, values, capabilities);
+    // Fall back for this launch only. Keep the saved preference for retry.
+    std::erase_if(resolved, [&](const auto& option) {
+        return option.id == "display.direct" &&
+               !prepare_direct_renderer(
+                   root / L"jeu" / L"TestDriveUnlimited.exe", progress_owner);
+    });
     // The options changed since the last launch, only for a player that
     // reads them: an earlier one refuses any member it does not know.
     // Without a record of the last launch (a first launch, a new
@@ -456,6 +464,10 @@ LaunchSettled settle_launched_options(const fs::path& root, Target target,
     const auto read = read_player_report(report_text, ignored);
     if (!read || read->command != "play" || read->result != "ok" ||
         (read->code != kSessionPlayedCode && read->code != kTrialDoneCode))
+        return drop();
+    // A read-only native session applies no retail settings. Preserve the
+    // last actual retail launch, including the absence of a first launch.
+    if (options->contains("gameplay.native"))
         return drop();
     auto recorded = *options;
     if (read->applied) {

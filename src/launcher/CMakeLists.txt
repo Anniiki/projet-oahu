@@ -3,7 +3,7 @@
 # that nothing has to be installed on a player's machine.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-set(TDUR_LAUNCHER_VERSION "0.1.0" CACHE STRING
+set(TDUR_LAUNCHER_VERSION "0.1.1" CACHE STRING
     "Version of the launcher package (MAJOR.MINOR.PATCH)")
 
 set(tdur_launcher_core_sources
@@ -17,7 +17,9 @@ set(tdur_launcher_core_sources
     json.cpp
     manifest.cpp
     options.cpp
+    play_history.cpp
     player.cpp
+    shader_preparation.cpp
     presence_session.cpp
     system_preferences.cpp
     uninstall.cpp
@@ -44,13 +46,23 @@ target_compile_definitions(tdur_launcher_game_data PRIVATE
 target_link_libraries(tdur_launcher_game_data PUBLIC bcrypt)
 tdur_compile_options(tdur_launcher_game_data)
 
+# The same cache source as the offline tool, with the player static CRT.
+add_library(tdur_launcher_shaders STATIC
+    "${PROJECT_SOURCE_DIR}/src/render/d3d9sm2/sm2_program.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/d3d9sm2/sm2_hlsl.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/d3d9sm2/dxc_compiler.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/d3d9sm2/cache.cpp")
+target_include_directories(tdur_launcher_shaders PUBLIC "${PROJECT_SOURCE_DIR}/include")
+target_compile_definitions(tdur_launcher_shaders PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+tdur_compile_options(tdur_launcher_shaders)
+
 function(tdur_launcher_library name)
     add_library(${name} STATIC ${tdur_launcher_core_sources})
     target_include_directories(${name} PUBLIC "${PROJECT_SOURCE_DIR}/include")
     target_compile_definitions(${name} PUBLIC
         WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
     target_link_libraries(${name} PUBLIC bcrypt winhttp shell32 advapi32 ole32
-        uuid runtimeobject tdur_presence tdur_launcher_game_data)
+        uuid runtimeobject tdur_presence tdur_launcher_game_data tdur_launcher_shaders)
     tdur_compile_options(${name})
 endfunction()
 
@@ -89,7 +101,7 @@ tdur_compile_options(tdur_presence)
 # The window: its model and its drawing (Direct2D, DirectWrite, XInput; WIC
 # for the PNG previews of the tests). Options and the player mode are in the
 # core, shared with the test variants.
-set(tdur_launcher_window_sources ui_model.cpp ui_window.cpp)
+set(tdur_launcher_window_sources ui_art.cpp ui_model.cpp ui_window.cpp)
 set(tdur_launcher_window_libraries d2d1 dwrite xinput windowscodecs ole32)
 
 add_executable(tdur_launcher WIN32 launcher_main.cpp trusted_keys.cpp

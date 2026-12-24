@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(TDURecompilation VERSION 0.1.0 LANGUAGES C CXX)
+project(TDURecompilation VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -576,10 +576,21 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     tdur_compile_options(tdur_d3d9sm2_dxc)
 
     add_executable(tdur_sm2_cache tools/sm2_cache/sm2_cache_main.cpp)
-    target_link_libraries(tdur_sm2_cache PRIVATE tdur_d3d9sm2_dxc bcrypt)
+    add_library(tdur_sm2_cache_core STATIC src/render/d3d9sm2/cache.cpp)
+    target_link_libraries(tdur_sm2_cache_core PUBLIC tdur_d3d9sm2_dxc
+        PRIVATE bcrypt shell32 ole32)
+    target_compile_definitions(tdur_sm2_cache_core PRIVATE
+        WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    tdur_compile_options(tdur_sm2_cache_core)
+    target_link_libraries(tdur_sm2_cache PRIVATE tdur_sm2_cache_core)
     target_compile_definitions(tdur_sm2_cache PRIVATE
         WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     tdur_compile_options(tdur_sm2_cache)
+
+    add_executable(tdur_measure_sm5 EXCLUDE_FROM_ALL tools/sm2_cache/measure_sm5.cpp)
+    target_include_directories(tdur_measure_sm5 PRIVATE include)
+    target_compile_definitions(tdur_measure_sm5 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    tdur_compile_options(tdur_measure_sm5)
 endif()
 
 # Shared D3D12 core of the D3D9 device on D3D12: allocation logic
@@ -1532,6 +1543,11 @@ if(BUILD_TESTING)
     set_tests_properties(d3d9_sm2_translation PROPERTIES TIMEOUT 20)
 
     if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        add_executable(sm2_cache_test tests/sm2_cache_test.cpp)
+        target_link_libraries(sm2_cache_test PRIVATE tdur_sm2_cache_core tdur_d3d9dev)
+        target_compile_definitions(sm2_cache_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        tdur_compile_options(sm2_cache_test)
+        add_test(NAME sm2_cache_recovery COMMAND sm2_cache_test)
         add_executable(d3d9sm2_dxc_test tests/d3d9sm2_dxc_test.cpp)
         target_link_libraries(d3d9sm2_dxc_test PRIVATE tdur_d3d9sm2_dxc)
         target_compile_definitions(d3d9sm2_dxc_test PRIVATE

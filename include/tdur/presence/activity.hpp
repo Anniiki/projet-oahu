@@ -12,7 +12,7 @@
 
 namespace tdur::presence {
 
-enum class Language { french, english };
+enum class Language { french, english, spanish, italian, german, russian };
 
 // The mode of a game whose state the mod has not published (or not for this
 // process): shown as "playing", never guessed.

@@ -93,6 +93,40 @@ int run(int argc, wchar_t** argv) {
     downloading.focus = 1;
     failures +=
         write_preview(context, downloading, out / "home-downloading-fr.png");
+    // The home page once games were played, Play ready.
+    context.play_available = true;
+    context.play_reason = {};
+    for (const auto language : {Language::french, Language::english}) {
+        const bool french = language == Language::french;
+        PreviewRequest played;
+        played.language = language;
+        played.update.phase = UpdatePhase::up_to_date;
+        played.update.installed = "0.3.0";
+        played.now_ms = 1798146000000ull; // 24 December 2026, 21:00 UTC
+        constexpr std::uint64_t kDay = 86400000ull;
+        constexpr std::uint64_t kMinutes[] = {35, 0, 80, 52, 0, 125, 72};
+        for (std::size_t i = 0; i < std::size(kMinutes); ++i)
+            played.history.add({played.now_ms - (6 - i) * kDay - 7200000ull,
+                                kMinutes[i] * 60, "Example Coupe GT"});
+        played.history.total_seconds += 37 * 3600;
+        played.controller = true;
+        played.last_session = {"Dernière session : terminée normalement.",
+                               "Last session: ended normally."};
+        failures += write_preview(
+            context, played,
+            out / (french ? "home-played-fr.png" : "home-played-en.png"));
+        played.height = 620;
+        played.width = 1100;
+        played.rail_focus = true;
+        failures += write_preview(
+            context, played,
+            out / (french ? "home-small-fr.png" : "home-small-en.png"));
+        written += 2;
+    }
+    context.play_available = false;
+    context.play_reason = {
+        "Jouer arrive avec une prochaine version du lanceur.",
+        "Play comes with a coming version of the launcher."};
     PreviewRequest restored;
     restored.language = Language::english;
     restored.update.phase = UpdatePhase::rolled_back;

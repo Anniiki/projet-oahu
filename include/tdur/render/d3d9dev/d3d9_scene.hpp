@@ -74,6 +74,9 @@ extern const char kBlitHlsl[];
 // Census of blocks of frames: one line per block of
 // kCensusFrames presentations, without ramp.
 inline constexpr std::uint32_t kCensusFrames = 256;
+// The methods are timed on one frame out of these: two clock readings around
+// each of 24,000 calls cost almost a millisecond per frame.
+inline constexpr std::uint32_t kMethodFrames = 16;
 
 struct FrameCounters {
     std::uint64_t draws = 0;
@@ -90,12 +93,35 @@ struct FrameCounters {
     std::uint64_t hazards = 0; // sampled image bound as target: null view
 };
 
+// Durations inside a single interval from one DXGI entry to the next.
+// Resource readbacks and pipeline creation are subsets of the work.
+struct FrameParts {
+    double cap{}, dxgi{}, latency{}, capture{}, resource{}, pipeline{};
+    double begin{}, flush{};
+};
+class WaitCensus {
+  public:
+    void add(double interval, const FrameParts& parts);
+    [[nodiscard]] std::string take(std::uint64_t block);
+
+  private:
+    struct Sample {
+        double interval;
+        FrameParts parts;
+    };
+    std::array<Sample, kCensusFrames> samples_{};
+    std::size_t count_ = 0;
+};
+
 class CensusBlock {
   public:
     // One presentation: interval since the previous one (negative for the
     // first), draws of the frame, the device's window in the foreground.
+    // `dev_us` is the time inside the device, negative when not measured.
+    // `present_us` is the part of the interval spent in the presentation:
+    // frame cap, DXGI call and wait for a place in its queue.
     void add_frame(double interval_us, std::uint64_t draws, bool foreground,
-                   double dev_us = 0.0);
+                   double dev_us = 0.0, double present_us = 0.0);
     // GPU time of an earlier frame, measured by timestamps (arrives late).
     void add_gpu(double gpu_us);
     [[nodiscard]] std::uint32_t frames() const {
@@ -113,7 +139,7 @@ class CensusBlock {
   private:
     std::vector<double> intervals_;
     std::vector<double> draws_;
-    std::vector<double> gpu_, dev_;
+    std::vector<double> gpu_, dev_, present_, work_;
     double span_us_ = 0.0;
     std::uint32_t foreground_ = 0;
 };

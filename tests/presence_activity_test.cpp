@@ -1,7 +1,8 @@
 // Contract tests of what Discord shows of a session: the
-// text of each mode in French and English, the car only while driving,
-// "playing" before the mod publishes, never an image, texts cut on a
-// character boundary, JSON escaping, and nothing about the player.
+// text of each mode in all supported languages (unknown falling back to
+// English), the car only while driving, "playing" before the mod publishes,
+// never an image, texts cut on a character boundary, JSON escaping, and
+// nothing about the player.
 
 #include "tdur/presence/activity.hpp"
 
@@ -24,40 +25,67 @@ void expect(bool ok, const char* label) {
     }
 }
 
-    // Check each row in French and English.
+// Check each row in all supported languages.
 void test_table() {
     struct Row {
         int mode;
         std::string_view fr;
         std::string_view en;
+        std::string_view es;
+        std::string_view it;
+        std::string_view de;
+        std::string_view ru;
     };
     constexpr Row kRows[] = {
-        {1, "Conduite libre", "Free ride"},
-        {2, "Sur la carte", "On the map"},
-        {4, "En boutique (concession ou location)", "Shopping for a car"},
-        {5, "En épreuve", "In a race"},
-        {7, "En boutique", "Shopping"},
-        {8, "Défi instantané", "Instant challenge"},
-        {9, "Essai d'une voiture", "Test drive"},
-        {10, "Au garage", "In the garage"},
-        {11, "À la maison", "At home"},
-        {16, "En boutique", "Shopping"},
-        {17, "En boutique", "Shopping"},
-        {21, "En boutique", "Shopping"},
-        {24, "Dans les menus", "In the menus"},
-        {26, "Dans les menus", "In the menus"},
-        {18, "Dans les menus", "In the menus"},
-        {0, "Dans les menus", "In the menus"},
+        {1, "Conduite libre", "Free ride", "Carrera libre", "Free ride",
+         "Freie Fahrt", "Свободная езда"},
+        {2, "Sur la carte", "On the map", "En el mapa", "Sulla mappa",
+         "Auf der Karte", "На карте"},
+        {4, "En boutique (concession ou location)", "Shopping for a car",
+         "Buscando coche", "Cerca un'auto", "Beim Autokauf", "Выбирает машину"},
+        {5, "En épreuve", "In a race", "En carrera", "In gara", "Im Rennen",
+         "В гонке"},
+        {7, "En boutique", "Shopping", "De compras", "In negozio",
+         "Beim Einkaufen", "В магазине"},
+        {8, "Défi instantané", "Instant challenge", "Reto instantáneo",
+         "Sfida immediata", "Sofort-Herausforderung", "Мгновенный вызов"},
+        {9, "Essai d'une voiture", "Test drive", "Prueba de coche",
+         "Prova auto", "Probefahrt", "Тест-драйв"},
+        {10, "Au garage", "In the garage", "En el garaje", "In garage",
+         "In der Garage", "В гараже"},
+        {11, "À la maison", "At home", "En casa", "A casa", "Zu Hause", "Дома"},
+        {16, "En boutique", "Shopping", "De compras", "In negozio",
+         "Beim Einkaufen", "В магазине"},
+        {17, "En boutique", "Shopping", "De compras", "In negozio",
+         "Beim Einkaufen", "В магазине"},
+        {21, "En boutique", "Shopping", "De compras", "In negozio",
+         "Beim Einkaufen", "В магазине"},
+        {24, "Dans les menus", "In the menus", "En los menús", "Nei menu",
+         "In den Menüs", "В меню"},
+        {26, "Dans les menus", "In the menus", "En los menús", "Nei menu",
+         "In den Menüs", "В меню"},
+        {18, "Dans les menus", "In the menus", "En los menús", "Nei menu",
+         "In den Menüs", "В меню"},
+        {0, "Dans les menus", "In the menus", "En los menús", "Nei menu",
+         "In den Menüs", "В меню"},
+        {kUnknownMode, "En jeu", "Playing", "Jugando", "In gioco", "Im Spiel",
+         "В игре"},
     };
+    const auto unknown_language = static_cast<Language>(99);
     bool all = true;
     for (const auto& row : kRows) {
         const bool ok = mode_text(row.mode, Language::french) == row.fr &&
-                        mode_text(row.mode, Language::english) == row.en;
+                        mode_text(row.mode, Language::english) == row.en &&
+                        mode_text(row.mode, Language::spanish) == row.es &&
+                        mode_text(row.mode, Language::italian) == row.it &&
+                        mode_text(row.mode, Language::german) == row.de &&
+                        mode_text(row.mode, Language::russian) == row.ru &&
+                        mode_text(row.mode, unknown_language) == row.en;
         if (!ok)
             std::printf("mode %d differs from the table\n", row.mode);
         all = all && ok;
     }
-    expect(all, "table: every row in French and English");
+    expect(all, "table: every row in all languages and unknown fallback");
 }
 
 void test_modes() {
@@ -152,6 +180,10 @@ void test_json() {
     const auto cut = activity_for(wide, Language::french, 0);
     expect(cut.state.size() <= 128 && cut.state.size() % 2 == 0,
            "json: long texts cut on a character boundary");
+    const auto russian =
+        activity_json(activity_for(driving, Language::russian, 0));
+    expect(russian.find("\"details\":\"Свободная езда\"") != std::string::npos,
+           "json: Cyrillic UTF-8 kept verbatim");
     for (const auto& text : {json, timed}) {
         expect(text.find("profile") == std::string::npos &&
                    text.find("money") == std::string::npos,

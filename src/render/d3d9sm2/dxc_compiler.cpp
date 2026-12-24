@@ -8,6 +8,8 @@
 #include <objbase.h>
 #include <unknwn.h>
 
+#include <bit>
+#include <d3dcompiler.h>
 #include <dxcapi.h>
 #include <wrl/client.h>
 
@@ -85,6 +87,46 @@ std::optional<std::filesystem::path> find_windows_kit_dxc() {
         }
     }
     return best;
+}
+
+std::expected<FxcCompiler, std::string> FxcCompiler::load() {
+    static const HMODULE lib = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr,
+                                              LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!lib)
+        return std::unexpected("System32 d3dcompiler_47 unavailable");
+    auto proc = GetProcAddress(lib, "D3DCompile");
+    if (!proc)
+        return std::unexpected("D3DCompile unavailable");
+    return FxcCompiler(std::bit_cast<void*>(proc));
+}
+
+std::expected<std::vector<std::byte>, std::string> FxcCompiler::compile(
+    std::string_view hlsl, std::string_view target,
+    std::span<const std::pair<std::string, std::string>> defines) const {
+    const char* profile = target == "vs_6_0"   ? "vs_5_1"
+                          : target == "ps_6_0" ? "ps_5_1"
+                          : target == "gs_6_0" ? "gs_5_1"
+                                               : nullptr;
+    if (!profile)
+        return std::unexpected("unexpected shader profile");
+    std::vector<D3D_SHADER_MACRO> macros;
+    for (const auto& [name, value] : defines)
+        macros.push_back({name.c_str(), value.c_str()});
+    macros.push_back({nullptr, nullptr});
+    ComPtr<ID3DBlob> code, diag;
+    const auto proc = std::bit_cast<decltype(&D3DCompile)>(compile_);
+    auto hr =
+        proc(hlsl.data(), hlsl.size(), "local", macros.data(), nullptr, "main",
+             profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &diag);
+    if (FAILED(hr) || !code || !code->GetBufferSize()) {
+        if (diag)
+            return std::unexpected(
+                std::string(static_cast<const char*>(diag->GetBufferPointer()),
+                            diag->GetBufferSize()));
+        return std::unexpected("D3DCompile failed");
+    }
+    const auto* begin = static_cast<const std::byte*>(code->GetBufferPointer());
+    return std::vector<std::byte>(begin, begin + code->GetBufferSize());
 }
 
 bool dxil_container_signed(std::span<const std::byte> blob) {

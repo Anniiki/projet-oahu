@@ -40,13 +40,15 @@ Target: shader model 6.0 (`vs_6_0`, `ps_6_0`), HLSL 2018 rules, compiled by DXC.
 - **Fixed fog** of SM2 pixel programs: vertex factor (`oFog`) or linear, exponential or squared exponential table on depth, blended into `oC0.rgb` before the alpha test.
 - **Vertex colors** `oD0`, `oD1` saturated in SM2, as in D3D9.
 - **Fixed SM2 interface**: every SM2 vertex program outputs position, `COLOR0`, `COLOR1`, `TEXCOORD0` to `TEXCOORD7`, `FOG`, then the clip distances. Every SM2 pixel program reads the same elements in the same order. Any pair should therefore link without a variant. The four pairs tried by [d3d12_core.md](d3d12_core.md) link in a D3D12 pipeline; the signature layout chosen by DXC is not compared for every pair. SM3: binding by declared semantic.
-- **Shadows**. The `D3D9_SHADOW_SAMPLERS` macro (one bit per 2D sampler, default 0) switches the sampler to depth comparison (`SampleCmpLevelZero` on `c.z`) for depth targets sampled with comparison in D3D9. Variant 0 is cached. `--shadows` also compiles the depth comparison variants and the point program in advance, then marks the folder as complete ([d3d9_drive.md](d3d9_drive.md)).
+- **Shadows**. Each `D3D9_SHADOW_SLOT_<n>` macro, one per 2D sampler and undefined by default, switches sampler `n` to depth comparison (`SampleCmpLevelZero` on `c.z`) for depth targets sampled with comparison in D3D9. Variant 0 is cached. `--shadows` also compiles the depth comparison variants and the point program in advance, then marks the folder as complete ([d3d9_drive.md](d3d9_drive.md)).
 - Translated opcodes: `mov`, `add`, `sub`, `mad`, `mul`, `rcp`, `rsq` (on `|x|`), `dp3`, `dp4`, `min`, `max`, `slt`, `sge`, `exp`, `log` (on `|x|`), `lit`, `dst`, `lrp`, `frc`, `m4x4`, `m4x3`, `m3x4`, `m3x3`, `m3x2`, `pow` (on `|x|`), `crs`, `sgn`, `abs`, `nrm`, `sincos`, `mova` (rounded to nearest. `mov a0` of `vs_1_1` truncates), `expp`, `logp`, `cnd`, `cmp`, `dp2add`, `dsx`, `dsy`, `texkill` (token mask), `texld`, `texldp`, `texldb`, `texldd`, `texldl`. Source modifiers: negation, bias, sign, complement, x2, abs and their negations. Result saturation. `_pp` ignored (full precision).
 - **Named refusals** (`Refusal`, kind and detail): `ps_1_x` profiles, flow control (`if`, `loop`, `rep`, `call`...), predicated instruction, `setp`, SM1 texture opcodes, `dz`, `dw` and `not` modifiers, SM1 shift, relative destination, integer, boolean, loop and predicate registers, `oPts` (no D3D12 equivalent), undeclared input or sampler, relative read covering a `def`.
 
 ## Local cache
 
-`tdur_sm2_cache --game <exe> --cache <folder> [--dxc <folder>] [--jobs <n>] [--no-compile] [--shadows]`
+`tdur_sm2_cache --game <exe> --cache <folder> [--dxc <folder>] [--jobs <n>] [--no-compile] [--shadows] [--indexed] [--fxc] [--retail]`
+
+`--indexed` writes one checked file, `programs.bin`, instead of one file per program. `--fxc` compiles with the `d3dcompiler_47.dll` of Windows instead of DXC and needs `--indexed` and `--shadows`. `--retail` accepts only the reference executable. The launcher uses the three together ([direct_presentation.md](direct_presentation.md)).
 
 1. Read the PE headers (each offset bounded by the page read), then only the `.rdata` and `.data` sections of the player's executable, read-only. Reject any section overlapping `0x401000` to `0x6DCFFF` by address or file bytes or extending past the file. Leave the rest unread. Reject `--cache` inside the game directory or a Git tree. Identify the copy from the headers (file size, timestamp, image size, PE checksum). Computing a whole-file SHA-256 would read the protected region and is avoided.
 2. Keep each version token followed by a `CTAB` comment that can be read through the end token, the SHA-256 of each program's tokens, then the distinct programs.
@@ -56,6 +58,8 @@ Target: shader model 6.0 (`vs_6_0`, `ps_6_0`), HLSL 2018 rules, compiled by DXC.
 The cache is neither committed nor redistributed: it derives from the player's copy. DXC is loaded from the workstation (`dxil.dll` first, by path, then `dxcompiler.dll`). Without `--dxc`, the most recent `Windows Kits/10/bin/<version>/x64` that contains both.
 
 ## Measurements (01/12/2026)
+
+These measurements precede translator version 3, which changes the shadow macros. The times of version 3 are in [direct_presentation.md](direct_presentation.md).
 
 Component tests on x64 (`x64-offline`) pass `d3d9_sm2_translation` and `d3d9_sm2_dxc_compile`. The DXC test (DXC 1.9.2602, Windows Kits 10.0.26100.0, x64) compiles seven synthetic programs in thirteen configurations, including two depth comparison, two clip plane and two alpha test variants, and checks their signatures. On Win32 (`win32-offline`), `tdur_d3d9sm2` builds and `d3d9_sm2_translation` passes.
 

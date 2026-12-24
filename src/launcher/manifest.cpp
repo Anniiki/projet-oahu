@@ -30,6 +30,7 @@ constexpr RoleRule kRoles[] = {
     {"launch-helper", "x86", "tdur_observe_launch.exe", true},
     {"dump-helper", "x86", "tdur_dump_helper.exe", true},
     {"video-preparer", "x86", "tdur_prepare_video_config.exe", true},
+    {"native-client", "x64", "tdur_drive_world.exe", true},
     {"player-manifest", "any", "manifest.json", true},
     {"document", "any", "", false},
     {"data", "any", "", false},
@@ -470,6 +471,8 @@ bool check_roles(const Manifest& m, Context& c) {
         m.targets.begin(), m.targets.end(), [](const TargetEntry& target) {
             return target.id == "retail-166a" && target.status == "available";
         });
+    if (!retail && count("native-client"))
+        return c.fail("manifest-roles", "native-client needs retail-166a");
     if (retail) {
         for (const auto role : kRetailRoles) {
             if (count(role) != 1)

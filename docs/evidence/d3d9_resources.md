@@ -56,6 +56,7 @@ Flags follow the public API. `DISCARD` and `NOOVERWRITE` apply only to `D3DUSAGE
 | Dynamic `DEFAULT` texture, lockable surface | Workspace | Zeros, readback or nothing with `DISCARD` | Copy box |
 | `MANAGED` buffer | Retained copy | Copy | Copy range |
 | Static `DEFAULT` buffer | Workspace | Zeros if never written, otherwise counted readback | Copy range |
+| Static `DEFAULT` buffer with the `kept_buffer_bytes` policy, from the second write lock after a fill | Retained copy, read back once | Copy | Copy range |
 | Dynamic buffer | Current version in upload memory | Version | Nothing |
 
 - **Ordered copies**. Each copy enters the device list at the `Unlock` call. A draw recorded before it reads old contents and one after it reads new contents. Textures and static buffers therefore need no renaming copy.

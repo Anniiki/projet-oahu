@@ -1,34 +1,37 @@
-# Projet Oʻahu player preview 0.1.0
+# Projet Oʻahu player preview 0.1.1
 
-Try controller support with your own PC copy of Test Drive Unlimited. This preview includes the Windows launcher and the mod. The reconstructed game is still in development.
+A new launcher, a performance panel inside the game, and the Xbox 360 buttons redrawn in HD. Bring your own PC copy of Test Drive Unlimited 1.66 A. If you have 0.1.0, the launcher updates itself when it opens.
 
 ### What changes for you
 
-- Graphics start at their best: 4X anti-aliasing, HDR lighting and high detail. We saw this with an existing profile and in a new game, without opening the options. In a new game, they apply once you reach the open world.
-- Xbox button prompts replace the PC ones in menus, the garage, the map and events.
-- The right stick moves the camera in the garage and on the map. The triggers zoom.
-- On the map, one button sets a GPS destination and clears it again.
-- The directional pad opens the map and the radio. Car windows and radio stations work from the controller too.
-- The automatic gearbox shifts up in steady steps and shifts down when you brake. We tested this with one car, the Audi TT.
-- In the pause menu, **Quit** closes the game, with or without a visit to the options.
-- In the default borderless mode, OBS game capture works. The MSI Afterburner (RTSS) and Xbox Game Bar overlays appear over the game. RTSS reports Direct3D 12 with the right frame rate and frame time, also while OBS captures the game.
-- In the same mode, you can switch to the desktop and come back to the game.
-- The launcher prepares a separate copy of the game, so your original files and saves stay as they were.
-- The launcher can update itself after checking the project's signature.
+- **New launcher home page.** Your last car, your playing time over seven days, your latest session and your controller, at a glance. It works with the mouse, the keyboard and the controller.
+- **Performance panel.** Press **F9** in game. It shows the frame rate, the time of each frame, the video memory Windows grants the game, split by use, and in plain words what limits the speed: the graphics card, the processor, your frame cap, or the game itself. **Shift+F9** saves a report on your PC. Nothing is sent.
+- **Xbox 360 (HD) buttons.** The button style of the console version, redrawn from scratch in high definition. Choose it in **Controls** > **Button icons**. The modern style stays the default.
+- **Your choice of frame cap.** Your screen's rate, just below it for variable refresh rate displays, fixed steps from 60 to 240, or no cap at all.
+- **Discord status in six languages.** It follows the launcher's language, or Windows if you never chose one.
+- **Car rental desk.** **Details** now shows the right controller button.
 
-We saw the in-game points in our own tests, on screen or in screenshots, with a virtual Xbox controller. The main run used the exact mod files of this release: home, garage, driving, map, race, options, quitting and OBS capture. The new game, the overlays on screen and the switch to the desktop were checked on builds from earlier the same day. Only the display code changed since.
+### Trials, off by default
+
+- **Direct D3D12 renderer.** The game drawn by our own Direct3D 12 code instead of the Windows translation layer. The first time, the launcher prepares the graphics programs from your own copy of the game: allow about a minute and a half and 170 MB. If anything fails, the game starts with the usual renderer. The pictures looked the same in our test, and OBS captured it.
+- **64-bit version.** A first look at the game we are rebuilding: free drive on a copy of your profile. No races, no dealers, and nothing is saved. Its menu follows the language of Windows when your copy of the game has it. Turn it off to return to the usual game.
+
+### How we tested it
+
+Two complete runs of this exact mod build in the game on 24 December 2026, on one Windows 11 PC, with a virtual Xbox controller and a test profile. One run used the default settings, the other the Xbox 360 (HD) buttons and the full performance panel. Each run went from the title screen to the house, the garage, the road, the map, the start of a race, every options page and **Quit**. We reviewed the captures. The game closed by itself and the original saves were unchanged.
+
+The launcher was checked separately: install, uninstall with progress kept, reinstall, the 64-bit version opened and closed from the installed copy, then complete removal. The Direct D3D12 renderer had its own in-game run on an earlier build of this version.
+
+These are our own tests. No player has tried this build yet.
 
 ### Still to be checked in game
 
 - Physical controllers with this exact build. The in-game test used a virtual Xbox controller, so vibration was not checked either.
 - Physical PlayStation controllers and their button prompts.
-- Switching to a second controller at the login screen.
-- Pointer behavior, Discord status and the Discord, Steam and AMD overlays in this build.
-- OBS capture, overlays and switching to the desktop in the windowed and exclusive full screen modes.
-- Frame times. We make no smoothness claim for this release.
-- Game languages other than French.
-- The launcher's own Prepare, Play and Uninstall buttons, in one run. We checked preparing, playing and removing separately, with test tools.
-- An update between two published versions. We tested updates with a local server.
+- Variable refresh rate on real G-SYNC and FreeSync displays. The panel only says when it is possible.
+- Game languages other than French. In our test, an existing profile stayed in French when the launcher asked for English.
+- RTSS and Xbox Game Bar overlays with this build. They were last checked with 0.1.0.
+- OBS capture and overlays in the windowed and exclusive full screen modes.
 
 ### Install
 
@@ -54,23 +57,24 @@ By default, the launcher checks for updates when it opens. It installs them auto
 
 ### Known issues
 
-- At the car rental desk, **Details** still shows a mouse icon.
+- On the road, the game itself still limits the frame rate on fast PCs. The panel says so. This is what we are working on next.
+- The performance panel does not appear in OBS game captures. The game itself is captured normally.
+- **Binding a key** in the options still shows a mouse icon.
 - This release does not support steering wheels or force feedback. There is no confirmed general fix for traffic stutter.
-- In an earlier test on one PC, the game crashed when starting a new game after creating a profile. A similar crash had occurred without the mod. We could not determine the cause at the time. It did not happen in our own new game on the day of this release. Tell us if you were creating a profile or loading one.
 
 ### Report a problem
 
 If the game stops unexpectedly, diagnostic files may be available on your PC. They are not sent automatically.
 
-Describe the problem. Include the last session message if available, your Windows version and controller model. Remove names and personal paths. Keep crash files private. They can contain personal information.
+For stutter, press **Shift+F9** when it happens and attach the report. Describe the problem. Include the last session message if available, your Windows version and controller model. Remove names and personal paths. Keep crash files private. They can contain personal information.
 
 Open a [project issue](https://github.com/Anniiki/projet-oahu/issues).
 
 ### Files
 
-- `ProjetOahu-0.1.0-windows.zip` contains the launcher and mod.
+- `ProjetOahu-0.1.1-windows.zip` contains the launcher and mod.
 - Use `SHA256SUMS.txt` to check that your download matches the published files.
-- Matching public source: tag `v0.1.0`. This build also contains parts that are not in the public repository, such as the controller layer, the fix that keeps the graphics settings, and the fixes for RTSS and OBS.
+- Matching public source: tag `v0.1.1`. This build also contains parts that are not in the public repository, such as the 64-bit trial, the controller layer and its button icons, the code that places the performance panel in the game, the fix that keeps the graphics settings, and the fixes for RTSS and OBS.
 
 The download includes no game executable, original game archives, saves or product keys.
 

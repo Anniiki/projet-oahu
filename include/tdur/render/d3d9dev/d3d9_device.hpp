@@ -37,11 +37,13 @@
 
 #include "tdur/render/d3d12core/pso_key.hpp"
 
+#include "tdur/render/d3d9sm2/program_index.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -60,7 +62,8 @@ class ProgramSource {
 };
 
 // Reads `<root>/sm2-t<translator version>/<sha256><suffix>.dxil`, written by
-// tdur_sm2_cache, and checks the container. Never writes.
+// tdur_sm2_cache, and checks the container. Never writes. Indexed
+// reads share a guarded stream. Legacy reads use separate streams.
 class CacheProgramSource final : public ProgramSource {
   public:
     explicit CacheProgramSource(std::filesystem::path root)
@@ -72,6 +75,10 @@ class CacheProgramSource final : public ProgramSource {
 
   private:
     std::filesystem::path root_;
+    std::mutex guard_;
+    std::ifstream stream_;
+    d3d9sm2::ProgramIndex index_;
+    bool checked_{}, packed_{}, valid_{};
 };
 
 // The cache folder of the current translator version exists.
@@ -87,6 +94,11 @@ struct DirectOptions {
     std::shared_ptr<ProgramSource> programs;
     // Persistent pipeline library; empty: pipelines in memory only.
     std::filesystem::path pso_cache_file;
+    // New policy, off by default: the pipelines of the earlier
+    // sessions are built ahead, on a thread of their own that starts after the
+    // first window of presented frames. `programs` is then
+    // called from that thread too, at the same time as from the owner's.
+    bool warm_pipelines = false;
     std::uint32_t max_frame_latency = 2;
     // Called on the rendering thread: device created or refused, first
     // refusal of each name, swap chain failures. Must not reenter D3D9.
@@ -109,7 +121,24 @@ struct DirectOptions {
     bool (*capture_wanted)(void* context) noexcept = nullptr;
     void (*capture_ready)(const std::byte* bgra, UINT width, UINT height,
                           UINT pitch, void* context) noexcept = nullptr;
-    void* context = nullptr; // of `presented`, `destroyed` and the capture
+    // Overlay preparation runs outside the lock. The timestamp is the
+    // previous accepted DXGI entry in QPC ticks, zero after creation/reset.
+    void (*overlay)(HWND, std::int64_t, void*) noexcept = nullptr;
+    // The pacing callback runs after submission and before DXGI under the
+    // device lock. Never reenter D3D9. Reset callbacks run outside the lock.
+    // `before_reset`, then `after_reset` when Reset succeeded: the host
+    // frees and makes again its own resources.
+    // `references_left`: after each Release of the device that leaves
+    // references; true when the host dropped the last ones, which were its
+    // own: the device is then gone and Release answers 0.
+    void (*pace)(HWND window, void* context) noexcept = nullptr;
+    void (*before_reset)(IDirect3DDevice9* device,
+                         void* context) noexcept = nullptr;
+    void (*after_reset)(IDirect3DDevice9* device,
+                        void* context) noexcept = nullptr;
+    bool (*references_left)(IDirect3DDevice9* device, ULONG count,
+                            void* context) noexcept = nullptr;
+    void* context = nullptr; // of `presented` and every callback after it
     // New policies, declared, off by default: render targets get
     // their D3D12 resource at first use; MANAGED textures keep no CPU copy.
     bool defer_targets = false;

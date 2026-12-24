@@ -128,6 +128,9 @@ program_running_under(const std::filesystem::path& root);
 struct UninstallRequest {
     std::filesystem::path root;
     RegistrationPlaces places;
+    // Programs of the direct renderer, prepared for the whole account (see
+    // prepare_direct_renderer): derived data, always removed. Empty: none.
+    std::filesystem::path shader_programs;
     bool purge_progress = false;
     // Test variants: the stand-in player is a console program.
     bool hidden_console = false;

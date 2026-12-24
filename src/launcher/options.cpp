@@ -59,7 +59,9 @@ constexpr TargetRule kWithGraphics{Availability::needs_capability, kNextPlayer,
 constexpr TargetRule kWithDetail{Availability::needs_capability, kNextPlayer,
                                  "graphics-detail"};
 constexpr TargetRule kWithFrameCap{Availability::needs_capability, kNextPlayer,
-                                   "frame-cap"};
+                                   "frame-cap-choice"};
+constexpr TargetRule kWithPanel{Availability::needs_capability, kNextPlayer,
+                                "performance-panel"};
 constexpr TargetRule kWithLanguage{Availability::needs_capability, kNextPlayer,
                                    "game-language"};
 // The preset "game settings" writes nothing: the game keeps its own
@@ -113,11 +115,23 @@ constexpr Choice kRefresh[] = {{"screen",
 constexpr Choice kFrameCap[] = {
     {"refresh", {"Fréquence de l'écran", "Display refresh rate"}},
     {"refresh-3",
-     {"Fréquence de l'écran moins 3 (G-SYNC, FreeSync)",
-      "Refresh rate minus 3 (G-SYNC, FreeSync)"}},
+     {"Écran VRR : juste sous sa fréquence",
+      "VRR display: just below its rate"}},
+    {"240", {"240 images par seconde", "240 frames per second"}},
+    {"200", {"200 images par seconde", "200 frames per second"}},
+    {"180", {"180 images par seconde", "180 frames per second"}},
+    {"165", {"165 images par seconde", "165 frames per second"}},
+    {"144", {"144 images par seconde", "144 frames per second"}},
     {"120", {"120 images par seconde", "120 frames per second"}},
+    {"100", {"100 images par seconde", "100 frames per second"}},
+    {"90", {"90 images par seconde", "90 frames per second"}},
+    {"75", {"75 images par seconde", "75 frames per second"}},
     {"60", {"60 images par seconde", "60 frames per second"}},
     {"off", {"Sans plafond", "Uncapped"}}};
+// The state of the panel at the start of the game; F9 changes it.
+constexpr Choice kPanel[] = {{"off", {"Caché", "Hidden"}},
+                             {"simple", {"Simple", "Simple"}},
+                             {"full", {"Complet", "Full"}}};
 // Values written by earlier versions, read under their present name.
 struct LegacyValue {
     std::string_view option;
@@ -159,10 +173,8 @@ constexpr Choice kUnits[] = {
       "Those of the game language (metric except in English)"}}};
 constexpr Choice kGamepad[] = {
     {"auto", {"Comme la Xbox 360", "As on the Xbox 360"}}};
-constexpr Choice kGlyphs[] = {
-    {"auto", {"Selon la manette", "Follow the controller"}},
-    {"xbox", {"Xbox", "Xbox"}},
-    {"playstation", {"PlayStation", "PlayStation"}}};
+constexpr Choice kGlyphs[] = {{"auto", {"Modernes", "Modern"}},
+                              {"xbox360", {"Xbox 360 (HD)", "Xbox 360 (HD)"}}};
 constexpr Choice kWheel[] = {
     {"auto", {"Comme la Xbox 360", "As on the Xbox 360"}}};
 constexpr Choice kDeadZone[] = {
@@ -292,13 +304,38 @@ const OptionSpec kOptions[] = {
     {"display.frame_cap",
      Section::graphics,
      {"Plafond d'images", "Frame cap"},
-     {"Limite le nombre d'images par seconde. Fréquence de l'écran par "
-      "défaut ; moins 3 pour un écran G-SYNC ou FreeSync.",
-      "Limits the number of frames per second. The display refresh rate by "
-      "default; minus 3 for a G-SYNC or FreeSync display."},
+     {"Limite le nombre d'images par seconde. Choisissez « Écran VRR » avec "
+      "FreeSync, G-SYNC ou Adaptive-Sync : 3 images sous la fréquence de "
+      "l'écran.",
+      "Limits the number of frames per second. Choose \"VRR display\" with "
+      "FreeSync, G-SYNC or Adaptive-Sync: 3 frames below the refresh rate."},
      kFrameCap,
      "refresh",
      kWithFrameCap,
+     kNativeComing,
+     kPortComing},
+    {"display.performance_panel",
+     Section::graphics,
+     {"Panneau de performances", "Performance panel"},
+     {"Images par seconde, mémoire vidéo et ce qui limite le jeu. En jeu, F9 "
+      "change de vue et Maj+F9 enregistre un rapport.",
+      "Frames per second, video memory and what limits the game. In the game, "
+      "F9 changes the view and Shift+F9 saves a report."},
+     kPanel,
+     "off",
+     kWithPanel,
+     kNativeComing,
+     kPortComing},
+    {"display.direct",
+     Section::graphics,
+     {"Rendu D3D12 direct (essai)", "Direct D3D12 rendering (trial)"},
+     {"Pr\u00e9pare les programmes localement. En cas d'\u00e9chec, le rendu "
+      "habituel reste actif.",
+      "Prepares shaders locally. Keeps the usual renderer if preparation "
+      "fails."},
+     kOnOff,
+     "off",
+     {Availability::needs_capability, kNextPlayer, "direct-cache"},
      kNativeComing,
      kPortComing},
     {"display.hdr_output",
@@ -331,6 +368,18 @@ const OptionSpec kOptions[] = {
      kNativeComing,
      kPortComing},
     // Gameplay.
+    {"gameplay.native",
+     Section::gameplay,
+     {"Version 64 bits (essai)", "64-bit version (trial)"},
+     {"Conduite libre sur une copie de profil. Aucun enregistrement. "
+      "Les réglages du jeu d'origine ne sont pas appliqués.",
+      "Free drive with a profile copy. No saving. Original game settings "
+      "do not apply."},
+     kOnOff,
+     "off",
+     {Availability::needs_capability, kNextPlayer, "native-client"},
+     kNativeComing,
+     kPortComing},
     {"gameplay.background",
      Section::gameplay,
      {"Jeu hors focus", "Game out of focus"},
@@ -423,8 +472,10 @@ const OptionSpec kOptions[] = {
     {"controls.glyphs",
      Section::controls,
      {"Icônes des boutons", "Button icons"},
-     {"Les icônes suivent la manette branchée, Xbox ou PlayStation.",
-      "Icons follow the connected controller, Xbox or PlayStation."},
+     {"Le style des boutons avec une manette Xbox. Une manette PlayStation "
+      "garde les siens.",
+      "The button style with an Xbox controller. A PlayStation controller "
+      "keeps its own."},
      kGlyphs,
      "auto",
      {Availability::needs_capability, kNotInMod, "button-glyphs"},
@@ -797,6 +848,13 @@ std::vector<ResolvedOption> resolve_for(Target target,
             if (!admitted_size_text(value))
                 continue;
         }
+        if (option.id == "gameplay.native") {
+            if (value == "on")
+                return {{option.id, std::move(value)}};
+            continue;
+        }
+        if (option.id == "display.direct" && value != "on")
+            continue;
         resolved.push_back({option.id, std::move(value)});
     }
     return resolved;
@@ -815,6 +873,9 @@ retained_options(Target target, const OptionValues& values,
             rule.availability == Availability::available ||
             (rule.availability == Availability::needs_capability &&
              capabilities.has(rule.capability));
+        if ((option.id == "display.direct" || option.id == "gameplay.native") &&
+            values.value(option) == "off")
+            continue;
         if (reachable && std::none_of(passed.begin(), passed.end(),
                                       [&](const ResolvedOption& resolved) {
                                           return resolved.id == option.id;

@@ -506,6 +506,16 @@ void test_manifest() {
     const std::string base = base_manifest();
     const auto read = read_text(base);
     expect(read.manifest.has_value(), "manifest: valid document");
+    const auto client =
+        file_entry("tdur_drive_world.exe", "tdur_drive_world.exe", 100, '4',
+                   "native-client", "x64");
+    auto with_client = base;
+    with_client.insert(base.find("\"files\": [") + 10, client + ",");
+    expect(read_text(with_client).manifest.has_value(),
+           "optional native client");
+    expect(!read_text(replaced(with_client, client, client + "," + client))
+                .manifest,
+           "duplicate native client refused");
     if (read.manifest) {
         const auto& m = *read.manifest;
         expect(m.files.size() == 9 && m.sequence == 200 &&
@@ -1100,6 +1110,16 @@ void test_player_reports() {
         written = written && write_report_file(index, "ok");
     written = written && write_report_file(20, "busy");
     expect(written, "player: reports written");
+    const auto opts = root / L"etat/options-retail-166a.json";
+    const auto last_options = root / L"etat/options-lancement-retail-166a.json";
+    expect(write_new_file(opts, R"({"options":{"gameplay.native":"on"}})",
+                          error) &&
+               hold_launched_options(root, Target::retail_166a, opts, {},
+                                     folder / L"play-111.json", error) &&
+               settle_launched_options(root, Target::retail_166a, true,
+                                       error) == LaunchSettled::dropped &&
+               !fs::exists(last_options),
+           "native trial must not simulate a first retail launch");
     const auto last = last_session(root);
     expect(last && last->session == "s11",
            "player: last session is the one written last, busy aside");
@@ -1292,6 +1312,15 @@ void test_uninstall() {
     const auto registered = register_installation(*places, root, "0.4.2");
     expect(registered.entry && registered.desktop && registered.programs,
            "uninstall: shortcuts and entry registered");
+    // The default root is where the programs of the direct renderer go too.
+    request.shader_programs = root / L"programs";
+    expect(ensure_plain_directory(request.shader_programs, error) &&
+               ensure_plain_directory(request.shader_programs / L"sm2-t3",
+                                      error) &&
+               write_new_file(request.shader_programs / L"sm2-t3" /
+                                  L"programs.bin",
+                              "derived", error),
+           "uninstall: prepared programs written");
     // A scanner holds one file of each folder and a shortcut for a moment:
     // the removal waits for them instead of leaving them behind.
     expect(write_new_file(root / L"programme" / L"0.4.2" / L"held.txt", "held",
@@ -1333,6 +1362,7 @@ void test_uninstall() {
                kept.left.empty() && is_plain_directory(root / L"joueur") &&
                !path_exists(root / L"programme") &&
                !path_exists(root / L"etat") &&
+               !path_exists(request.shader_programs) &&
                !path_exists(root / L"ProjetOahu.exe") &&
                !path_exists(places->desktop / kShortcutFileName) &&
                !path_exists(places->programs / kShortcutFileName) &&
