@@ -21,6 +21,8 @@ enum class Page {
     graphics,
     gameplay,
     controls,
+    wheel, // steering wheel, pedals and shifter: devices and assistant
+    games, // the games played and their logs (game_log.hpp)
     preferences,
     news,
     about,
@@ -28,8 +30,8 @@ enum class Page {
     uninstall
 };
 inline constexpr Page kPages[] = {
-    Page::home,        Page::graphics, Page::gameplay, Page::controls,
-    Page::preferences, Page::news,     Page::about};
+    Page::home,  Page::graphics,    Page::gameplay, Page::controls, Page::wheel,
+    Page::games, Page::preferences, Page::news,     Page::about};
 Text page_title(Page page);
 
 enum class RowKind {
@@ -37,6 +39,19 @@ enum class RowKind {
     update,
     option,
     open_logs,
+    game,        // games page: one game played, opened on activation
+    log_back,    // an open game: back to the list
+    log_filter,  // everything, or the trouble only
+    log_share,   // the report of this game, a file
+    log_folder,  // its folder, in Windows
+    log_text,    // the log itself, scrolled with up and down
+    test_report, // preferences page: the playtester's report, made now
+    wheel_start,  // wheel page: opens the assistant
+    wheel_forget, // wheel page: forgets the setup
+    wheel_force,  // wheel page: the strength of the forces, step by step
+    wheel_skip,   // assistant: leaves this control out
+    wheel_back,   // assistant: asks the control before again
+    wheel_stop,   // assistant: closes it, nothing kept
     game_folder, // gameplay page: the game folder, chosen again on activation
     text,
     purge_progress, // uninstall page: keep or remove the progress
@@ -80,6 +95,12 @@ struct UpdateStatus {
     std::uint64_t total_bytes = 0;
 };
 
+// A line built by the launcher, owned by its holder.
+struct OwnedText {
+    std::string fr;
+    std::string en;
+};
+
 struct UiState {
     Page page = Page::home;
     bool rail_focus = false; // focus on the page list instead of the rows
@@ -109,6 +130,28 @@ struct UiState {
     // The game folder the launcher works with, or why it has none
     // (game_folder.hpp); its row asks the player for it.
     Text game_folder;
+    // What the last test report became; empty before the first one.
+    Text test_report;
+    // The games page: the games listed, then one of them open with its log.
+    // The window reads the files and says how many lines there are and how
+    // many it shows at once.
+    std::vector<OwnedText> games;
+    bool game_open = false;
+    std::size_t game = 0;
+    bool trouble_only = false;
+    std::size_t log_lines = 0;
+    std::size_t log_visible = 1;
+    std::size_t log_top = 0;
+    Text log_shared; // what the report of this game became
+    // The wheel page (src/launcher/wheel_page.hpp): the names of the devices
+    // found, a setup kept, the assistant open and whether its step can be
+    // left out.
+    std::vector<std::string> wheel_devices;
+    bool wheel_ready = false;
+    unsigned wheel_force = 0; // percent, of the setup kept
+    bool wheel_running = false;
+    bool wheel_can_skip = false;
+    bool wheel_can_back = false; // past the first step
 };
 
 enum class Input {
@@ -121,6 +164,8 @@ enum class Input {
     next_page,
     previous_page,
     play,
+    scroll_up, // a screen of the open log
+    scroll_down,
 };
 
 enum class EffectKind {
@@ -129,6 +174,17 @@ enum class EffectKind {
     check_updates,
     apply_update,
     open_logs,
+    open_game,        // UiState::game was opened: its log is to be read
+    filter_log,       // the lines shown are to be chosen again
+    share_game,       // test_report.hpp: the report of the open game
+    open_game_folder, // the open game's folder, in Windows
+    start_wheel,
+    forget_wheel,
+    force_wheel, // UiState::wheel_force is the new strength
+    skip_wheel,
+    back_wheel,
+    stop_wheel,
+    make_test_report, // test_report.hpp: a file, never sent
     option_changed,
     quit,
     uninstall,          // the player confirmed the uninstallation
@@ -184,11 +240,6 @@ enum class PrepareEnd {
 };
 PrepareEnd prepare_end(std::string_view result);
 
-// A line built from what the player mode wrote, owned by the caller.
-struct OwnedText {
-    std::string fr;
-    std::string en;
-};
 // Keep the report code for support, even for an unfamiliar refusal.
 std::string player_refusal_en(std::string_view code);
 

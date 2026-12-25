@@ -225,6 +225,9 @@ class BlockPool {
     // Page numbers in use or reusable: bounded by the largest number of
     // pages alive at once, whatever the length of the session.
     [[nodiscard]] std::size_t page_slots() const { return pages_.size(); }
+    // The most `page_slots` can reach within the budget, empty pages being
+    // taken after every `allocate`.
+    [[nodiscard]] std::size_t max_page_slots() const;
 
     [[nodiscard]] std::uint64_t class_bytes(std::uint32_t size_class) const;
     [[nodiscard]] std::uint64_t page_bytes_of(std::uint32_t page) const;

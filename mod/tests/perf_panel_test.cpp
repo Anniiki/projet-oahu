@@ -74,6 +74,14 @@ void limits() {
     check(limit_of(f, m) == Limit::vram, "past the budget first");
     m = {.busiest_thread = 0.3, .cpu = 0.1, .gpu = 0.3};
     check(limit_of(f, m) == Limit::wait, "nothing full: the game waits");
+    check(near(working_share(0.96, 1000, 250), 0.72, 1e-9),
+          "the wait in the presentation is not work");
+    check(near(working_share(0.96, 1000, 0), 0.96, 1e-9) &&
+              near(working_share(0.96, 0, 5), 0.96, 1e-9),
+          "nothing measured: the load as Windows gives it");
+    check(working_share(0.96, 10, 20) == 0.0 &&
+              working_share(1.2, 10, 0) == 1.0,
+          "never out of its bounds");
     Verdict verdict;
     verdict.add(Limit::gpu);
     check(verdict.shown() == Limit::gpu, "first verdict at once");
@@ -174,6 +182,21 @@ void picture(const char* folder) {
 
 void text() {
     const auto known = report(sample(false));
+    {
+        const auto content = sample(false);
+        Verdict verdict;
+        for (int i = 0; i < 9; ++i)
+            verdict.add(Limit::thread);
+        verdict.add(Limit::gpu);
+        const auto line = minute_line(content.frames, content.machine, verdict,
+                                      "mode=17 world=1 car=TT_Cpe_QS");
+        check(line.starts_with("fps=") &&
+                  line.find(" limit=thread limit_pct=90 mode=17 world=1 ") !=
+                      std::string::npos &&
+                  line.size() < 240,
+              "one minute of play on one line");
+        check(minute_line({}, {}, {}, "").empty(), "nothing measured, no line");
+    }
     check(known.find("Busiest game thread: 96%") != std::string::npos &&
               known.find("Verdict: Limited by the game: one core") !=
                   std::string::npos &&

@@ -58,6 +58,8 @@ constexpr TargetRule kWithGraphics{Availability::needs_capability, kNextPlayer,
 // player mode advertises graphics-detail (TDUR_APPLY_GRAPHICS q<n>, b<n>).
 constexpr TargetRule kWithDetail{Availability::needs_capability, kNextPlayer,
                                  "graphics-detail"};
+constexpr TargetRule kWithTextureFilter{Availability::needs_capability,
+                                        kNextPlayer, "texture-filter"};
 constexpr TargetRule kWithFrameCap{Availability::needs_capability, kNextPlayer,
                                    "frame-cap-choice"};
 constexpr TargetRule kWithPanel{Availability::needs_capability, kNextPlayer,
@@ -69,9 +71,9 @@ constexpr TargetRule kWithLanguage{Availability::needs_capability, kNextPlayer,
 constexpr Text kGamePreset{
     "Le préréglage « Réglages du jeu » garde ceux du jeu.",
     "The \"Game settings\" preset keeps the game's own."};
-constexpr std::string_view kUnderPreset[] = {"graphics.antialiasing",
-                                             "graphics.hdri", "graphics.detail",
-                                             "graphics.brightness"};
+constexpr std::string_view kUnderPreset[] = {
+    "graphics.antialiasing", "graphics.hdri", "graphics.detail",
+    "graphics.brightness", "graphics.anisotropy"};
 
 constexpr Choice kOnOff[] = {{"on", {"Oui", "On"}}, {"off", {"Non", "Off"}}};
 constexpr Choice kPreset[] = {
@@ -89,6 +91,11 @@ constexpr Choice kAntialiasing[] = {
     {"maximum", {"Maximum pris en charge", "Highest supported"}},
     {"2x", {"2x", "2x"}},
     {"none", {"Aucun", "Off"}}};
+// TDUR_ANISOTROPY of the mod, as it is.
+constexpr Choice kAnisotropy[] = {{"16", {"16x", "16x"}},
+                                  {"8", {"8x", "8x"}},
+                                  {"4", {"4x", "4x"}},
+                                  {"off", {"Celui du jeu", "The game's own"}}};
 // Game detail setting, corresponding to quality levels 2, 1 and 0.
 constexpr Choice kDetail[] = {{"high", {"Élevé (maximum)", "High (maximum)"}},
                               {"medium", {"Moyen", "Medium"}},
@@ -176,7 +183,8 @@ constexpr Choice kGamepad[] = {
 constexpr Choice kGlyphs[] = {{"auto", {"Modernes", "Modern"}},
                               {"xbox360", {"Xbox 360 (HD)", "Xbox 360 (HD)"}}};
 constexpr Choice kWheel[] = {
-    {"auto", {"Comme la Xbox 360", "As on the Xbox 360"}}};
+    {"auto", {"Activé une fois réglé", "On once set up"}},
+    {"off", {"Désactivé", "Off"}}};
 constexpr Choice kDeadZone[] = {
     {"0", {"Aucune", "None"}}, {"5", {"5 %", "5%"}},    {"10", {"10 %", "10%"}},
     {"15", {"15 %", "15%"}},   {"20", {"20 %", "20%"}}, {"25", {"25 %", "25%"}},
@@ -301,6 +309,18 @@ const OptionSpec kOptions[] = {
      kWithDetail,
      kNativeComing,
      kPortComing},
+    {"graphics.anisotropy",
+     Section::graphics,
+     {"Filtrage des textures", "Texture filtering"},
+     {"Garde la route et les façades nettes au loin (filtrage anisotrope). Le "
+      "jeu d'origine n'a pas ce réglage.",
+      "Keeps roads and walls sharp far ahead (anisotropic filtering). The "
+      "original game has no such setting."},
+     kAnisotropy,
+     "16",
+     kWithTextureFilter,
+     kNativeComing,
+     kPortComing},
     {"display.frame_cap",
      Section::graphics,
      {"Plafond d'images", "Frame cap"},
@@ -329,10 +349,10 @@ const OptionSpec kOptions[] = {
     {"display.direct",
      Section::graphics,
      {"Rendu D3D12 direct (essai)", "Direct D3D12 rendering (trial)"},
-     {"Pr\u00e9pare les programmes localement. En cas d'\u00e9chec, le rendu "
-      "habituel reste actif.",
-      "Prepares shaders locally. Keeps the usual renderer if preparation "
-      "fails."},
+     {"Exploite mieux le processeur. Prépare les programmes localement ; en "
+      "cas d'échec, le rendu habituel reste actif.",
+      "Makes better use of the processor. Prepares shaders locally; keeps the "
+      "usual renderer if that fails."},
      kOnOff,
      "off",
      {Availability::needs_capability, kNextPlayer, "direct-cache"},
@@ -483,12 +503,14 @@ const OptionSpec kOptions[] = {
      kPortComing},
     {"controls.wheel",
      Section::controls,
-     {"Volant", "Steering wheel"},
-     {"Le volant reprend les réglages de la Xbox 360.",
-      "The wheel uses the Xbox 360 settings."},
+     {"Volant", "Wheel"},
+     {"Volant, pédales et levier de vitesses, à régler sur la page Volant. La "
+      "manette et le clavier restent actifs.",
+      "Wheel, pedals and shifter, set up on the Wheel page. The controller "
+      "and the keyboard keep working."},
      kWheel,
      "auto",
-     kRetailComing,
+     {Availability::needs_capability, kNextPlayer, "wheel"},
      kNativeComing,
      kPortComing},
     {"controls.dead_zone_left",

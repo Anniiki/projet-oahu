@@ -1,15 +1,18 @@
 #include "ui_window.hpp"
 
 #include "ui_art.hpp"
+#include "wheel_page.hpp"
 
 #include "tdur/launcher/command_line.hpp"
 #include "tdur/launcher/game_folder.hpp"
+#include "tdur/launcher/game_log.hpp"
 #include "tdur/launcher/install_root.hpp"
 #include "tdur/launcher/platform.hpp"
 #include "tdur/launcher/play_history.hpp"
 #include "tdur/launcher/player.hpp"
 #include "tdur/launcher/presence_session.hpp"
 #include "tdur/launcher/system_preferences.hpp"
+#include "tdur/launcher/test_report.hpp"
 
 #include <windows.h>
 
@@ -93,7 +96,7 @@ constexpr UINT32 kFocusFill = 0x1B2A3E;
 constexpr UINT32 kEdge = 0x223349;
 constexpr UINT32 kText = 0xEEF3F8;
 constexpr UINT32 kDim = 0x97A8BB;
-constexpr UINT32 kGreyed = 0x61728A;
+constexpr UINT32 kGreyed = 0x7E92AD; // 4.5:1 on every dark ground
 constexpr UINT32 kAccent = 0x3B8CFF;
 constexpr UINT32 kPlayFill = 0x2674E8;
 constexpr UINT32 kGood = 0x3ECF8E;
@@ -107,10 +110,43 @@ constexpr const wchar_t* kSourcePage =
 
 // Icons of the pages in "Segoe MDL2 Assets", the symbols of Windows 10 and
 // 11, in the order of kPages.
-constexpr std::string_view kPageIcons[] = {
-    "\uE80F", "\uE7F4", "\uE804", "\uE7FC", "\uE713", "\uE789", "\uE946"};
+constexpr std::string_view kPageIcons[] = {"\uE80F", "\uE7F4", "\uE804",
+                                           "\uE7FC", "\uE7EC", "\uE8FD",
+                                           "\uE713", "\uE789", "\uE946"};
 static_assert(std::size(kPageIcons) == std::size(kPages));
-constexpr std::size_t kFirstMorePage = 4; // Preferences and what follows
+constexpr std::size_t kFirstMorePage = 5; // My games and what follows
+
+constexpr Text kWheelDevices{"Appareils trouvés", "Devices found"};
+constexpr Text kWheelLive{"En direct", "Live"};
+constexpr Text kWheelTry{
+    "Essayez chaque commande. Au repos, le volant est au milieu et les pédales "
+    "à zéro.",
+    "Try each control. At rest, the wheel sits in the middle and the pedals at "
+    "zero."};
+constexpr Text kWheelNotSetUp{
+    "Le réglage demande chaque commande l'une après l'autre. Il convient à "
+    "tout volant, même sans embrayage ni levier.",
+    "The setup asks for each control in turn. It suits any wheel, even "
+    "without a clutch or a shifter."};
+constexpr Text kWheelUnplugged{"Un appareil ne répond plus : rebranchez-le.",
+                               "A device stopped responding: plug it back in."};
+constexpr Text kWheelNotKept{"Le réglage n'a pas pu être enregistré.",
+                             "The setup could not be saved."};
+constexpr Text kWheelPedalHint{
+    "Allez jusqu'au bout, revenez, puis ne bougez plus un instant : la suite "
+    "s'affiche toute seule.",
+    "Go all the way, come back, then hold still for a moment: the next step "
+    "starts on its own."};
+constexpr Text kWheelButtonHint{
+    "La suite s'affiche toute seule. « Passer » laisse cette commande vide.",
+    "The next step starts on its own. \"Skip\" leaves this control out."};
+constexpr Text kWheelOptionalHint{
+    "Allez jusqu'au bout, revenez, puis ne bougez plus un instant. « Passer » "
+    "laisse cette commande vide.",
+    "Go all the way, come back, then hold still for a moment. \"Skip\" leaves "
+    "this control out."};
+constexpr Text kGear{"Vitesse", "Gear"};
+constexpr Text kNeutral{"Point mort", "Neutral"};
 
 constexpr Text kRailGame{"JEU", "GAME"};
 constexpr Text kRailMore{"PLUS", "MORE"};
@@ -184,6 +220,47 @@ constexpr Text kProgressHelp{
     "Your progress is the profile of Projet Oʻahu, in the joueur folder of "
     "the installation. Your original saves, in Documents, are never "
     "touched."};
+constexpr Text kTestReportHelp{
+    "Un fichier texte pour les testeurs : votre matériel, vos réglages, la fin "
+    "de vos dernières parties, la dernière minute par minute (images par "
+    "seconde, voiture) et vos rapports Maj+F9. Il ne contient ni votre nom, ni "
+    "vos dossiers, ni vos sauvegardes.\n\nRien n'est envoyé : "
+    "lisez-le, puis déposez-le vous-même dans le salon playtest du Discord.",
+    "A text file for testers: your hardware, your settings, how your last "
+    "games ended, the last one minute by minute (frame rate, car) and your "
+    "Shift+F9 reports. It holds neither your name, nor "
+    "your folders, nor your saves.\n\nNothing is sent: read it, then post it "
+    "yourself in the playtest channel on Discord."};
+constexpr Text kGamesHelp{
+    "Choisissez une partie pour lire son journal : ce que le mod a fait, "
+    "minute par minute, et ce qui s'est mal passé.\n\nLes journaux restent "
+    "sur cet ordinateur. Pour demander de l'aide, ouvrez la partie puis "
+    "choisissez « Fichier à partager » : il ne contient ni votre nom, ni vos "
+    "dossiers.",
+    "Select a game to read its log: what the mod did, minute by minute, and "
+    "what went wrong.\n\nLogs stay on this computer. To ask for help, open "
+    "the game, then select \"File to share\": it holds neither your name nor "
+    "your folders."};
+constexpr Text kNoLog{"Cette partie n'a pas laissé de journal.",
+                      "This game left no log."};
+constexpr Text kLogTooLarge{
+    "Ce journal est trop gros pour être affiché ici. Il reste dans son "
+    "dossier.",
+    "This log is too large to be shown here. It stays in its folder."};
+constexpr Text kNoTrouble{"Aucun problème relevé dans ce journal.",
+                          "No trouble found in this log."};
+constexpr Text kShared{"Fichier créé", "File created"};
+constexpr Text kNotShared{"Échec : réessayer", "Failed: try again"};
+constexpr Text kLogHints{
+    "Haut et Bas : défiler    Page haut et bas : un écran    B ou Échap : "
+    "retour",
+    "Up and Down: scroll    Page Up and Down: one screen    B or Esc: back"};
+constexpr float kLogLine = 18.0f;
+constexpr UINT32 kTroubleText = 0xFFB454;
+constexpr Text kTestReportMade{"Rapport créé : à déposer dans playtest",
+                               "Report created: post it in playtest"};
+constexpr Text kTestReportFailed{"Rapport non créé : réessayer",
+                                 "Report not created: try again"};
 constexpr Text kFrozen{
     "Le jeu tourne : ce réglage revient à sa fermeture.",
     "The game is running: this setting comes back when it closes."};
@@ -195,6 +272,10 @@ constexpr Text kHints{
     "Start : jouer",
     "A or Enter: select    B or Esc: back    LB/RB or Tab: pages    Start: "
     "play"};
+
+constexpr Text kSetupHints{
+    "A ou Entrée : choisir    B ou Échap : annuler le réglage",
+    "A or Enter: select    B or Esc: cancel the setup"};
 
 enum class HitKind {
     page,
@@ -307,6 +388,20 @@ class LauncherWindow {
     void draw_play_time(D2D1_RECT_F area);
     void draw_last_game(D2D1_RECT_F area);
     void draw_status(D2D1_RECT_F area);
+    void draw_log(D2D1_SIZE_F size);
+    void draw_wheel(D2D1_SIZE_F size);
+    void draw_wheel_buttons(const std::vector<Row>& rows, float left,
+                            float right, float top);
+    void draw_wheel_live(D2D1_RECT_F area);
+    void bar(D2D1_RECT_F rect, float value, bool centred);
+    void poll_wheel();
+    // The games page: its list read when it is shown, one log at a time.
+    void follow_games_page();
+    void list_games();
+    void open_game();
+    void filter_log();
+    void share_game();
+    void show_in_folder(const std::filesystem::path& file);
     std::uint64_t now_ms() const;
     void change_language(Language language);
     presence::Language status_language() const;
@@ -385,6 +480,7 @@ class LauncherWindow {
     ComPtr<IDWriteTextFormat> day_format_;
     ComPtr<IDWriteTextFormat> right_format_;
     ComPtr<IDWriteTextFormat> icon_format_;
+    ComPtr<IDWriteTextFormat> log_format_;
     ComPtr<IDWriteInlineObject> ellipsis_;
     // Rows scroll so that the focused one stays visible.
     float scroll_ = 0.0f;
@@ -435,6 +531,15 @@ class LauncherWindow {
     // The games played, for the home page. While a game runs: its folder and
     // its private Documents, then the last state the mod published there.
     PlayHistory history_;
+    WheelPage wheel_;
+    bool wheel_not_kept_ = false;
+    ULONGLONG wheel_drawn_at_ = 0;
+    bool games_listed_ = false;
+    bool game_log_read_ = false;
+    std::vector<PlayedSession> games_;
+    std::optional<GameLog> game_log_;
+    std::string game_log_error_;
+    std::vector<std::size_t> log_shown_; // lines of game_log_
     std::filesystem::path history_file_;
     std::filesystem::path live_game_folder_;
     std::filesystem::path live_documents_;
@@ -503,6 +608,11 @@ bool LauncherWindow::create_resources() {
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"",
             icon_format_.GetAddressOf())))
         return false;
+    if (FAILED(dwrite_->CreateTextFormat(
+            L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"",
+            log_format_.GetAddressOf())))
+        return false;
     play_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     play_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     day_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -513,7 +623,7 @@ bool LauncherWindow::create_resources() {
          {label_format_.Get(), reason_format_.Get(), value_format_.Get(),
           hero_format_.Get(), brand_format_.Get(), figure_format_.Get(),
           kicker_format_.Get(), play_format_.Get(), day_format_.Get(),
-          right_format_.Get()}) {
+          right_format_.Get(), log_format_.Get()}) {
         single->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(
                 single, ellipsis_.ReleaseAndGetAddressOf())))
@@ -692,6 +802,15 @@ void LauncherWindow::draw_help(const std::vector<Row>& rows, D2D1_RECT_F area) {
                   kDim);
         return;
     }
+    if (state_.page == Page::games) {
+        draw_text(kGamesHelp.in(language), body_format_.Get(), inner, kDim);
+        return;
+    }
+    if (row.kind == RowKind::test_report) {
+        draw_text(kTestReportHelp.in(language), body_format_.Get(), inner,
+                  kDim);
+        return;
+    }
     // Notes of an available update, else those of the installed version.
     draw_text(!state_.update.notes.empty()
                   ? state_.update.notes
@@ -746,8 +865,22 @@ void LauncherWindow::draw_rail(float height, bool uninstalling) {
                 ring(rect, kAccent, 2.0f, 8);
         }
         const float middle = (rect.top + rect.bottom) / 2;
-        draw_text(kPageIcons[i], icon_format_.Get(),
-                  {26, middle - 9, 50, middle + 12}, current ? kAccent : kDim);
+        const UINT32 tint = current ? kAccent : kDim;
+        if (kPages[i] == Page::wheel) {
+            // The system's icons have no steering wheel.
+            brush_->SetColor(D2D1::ColorF(tint));
+            const D2D1_POINT_2F centre{34, middle};
+            target_->DrawEllipse({centre, 8, 8}, brush_.Get(), 1.5f);
+            target_->DrawEllipse({centre, 2, 2}, brush_.Get(), 1.5f);
+            for (const D2D1_POINT_2F end :
+                 {D2D1_POINT_2F{-7, -2}, {7, -2}, {0, 8}})
+                target_->DrawLine({34 + end.x * 0.3f, middle + end.y * 0.3f},
+                                  {34 + end.x, middle + end.y}, brush_.Get(),
+                                  1.5f);
+        } else {
+            draw_text(kPageIcons[i], icon_format_.Get(),
+                      {26, middle - 9, 50, middle + 12}, tint);
+        }
         draw_text(page_title(kPages[i]).in(language), label_format_.Get(),
                   {60, middle - 12, rect.right - 8, middle + 14},
                   current ? kText : kDim);
@@ -976,6 +1109,373 @@ void LauncherWindow::draw_status(D2D1_RECT_F area) {
         {{inner.left, first - 3, inner.right, y}, HitKind::discord_status, 0});
 }
 
+// An open game: four buttons, then its log over the whole width.
+void LauncherWindow::draw_log(D2D1_SIZE_F size) {
+    const auto language = state_.language;
+    const float left = kRailWidth + 28;
+    const float right = size.width - 24;
+    if (state_.game < state_.games.size()) {
+        const auto& title = state_.games[state_.game];
+        draw_text(language == Language::french ? title.fr : title.en,
+                  brand_format_.Get(), {left, 26, right, 56}, kText);
+    }
+    const auto rows = rows_of(state_);
+    const std::size_t buttons = rows.size() - 1;
+    const float wide = (right - left - kGap * static_cast<float>(buttons - 1)) /
+                       static_cast<float>(buttons);
+    for (std::size_t i = 0; i < buttons; ++i) {
+        const float x = left + (wide + kGap) * static_cast<float>(i);
+        const D2D1_RECT_F rect{x, 66, x + wide, 106};
+        const bool focused = !state_.rail_focus && state_.focus == i;
+        panel(rect, focused ? kFocusFill : kPanel, 8);
+        ring(rect, focused ? kAccent : kEdge, focused ? 2.0f : 1.0f, 8);
+        draw_text(rows[i].label.in(language), label_format_.Get(),
+                  {rect.left + 14, rect.top + 9, rect.right - 8, rect.bottom},
+                  kText);
+        hits_.push_back({rect, HitKind::row, i});
+    }
+    const D2D1_RECT_F area{left, 118, right, size.height - 44};
+    panel(area, kPanel, kRound);
+    if (!state_.rail_focus && state_.focus == buttons)
+        ring(area, kAccent, 1.0f, kRound);
+    const float inside = area.bottom - area.top - 20;
+    state_.log_visible =
+        std::max<std::size_t>(1, static_cast<std::size_t>(inside / kLogLine));
+    const std::size_t most = log_shown_.size() > state_.log_visible
+                                 ? log_shown_.size() - state_.log_visible
+                                 : 0;
+    state_.log_top = std::min(state_.log_top, most);
+    if (!game_log_ || log_shown_.empty())
+        draw_text((game_log_ && !game_log_->lines.empty() ? kNoTrouble
+                   : game_log_error_ == kGameLogTooLarge  ? kLogTooLarge
+                                                          : kNoLog)
+                      .in(language),
+                  body_format_.Get(),
+                  {area.left + 18, area.top + 14, area.right - 18, area.bottom},
+                  kDim);
+    for (std::size_t i = 0;
+         i < state_.log_visible && state_.log_top + i < log_shown_.size();
+         ++i) {
+        const auto& line = game_log_->lines[log_shown_[state_.log_top + i]];
+        const float y = area.top + 10 + kLogLine * static_cast<float>(i);
+        draw_text(game_log_text(line), log_format_.Get(),
+                  {area.left + 14, y, area.right - 22, y + kLogLine},
+                  line.problem ? kTroubleText : kText);
+    }
+    // Where the lines shown are in the log.
+    if (most > 0) {
+        const float track = area.bottom - area.top - 20;
+        const float all = static_cast<float>(log_shown_.size());
+        const float tall = std::max(
+            24.0f, track * static_cast<float>(state_.log_visible) / all);
+        const float y = area.top + 10 +
+                        (track - tall) * static_cast<float>(state_.log_top) /
+                            static_cast<float>(most);
+        panel({area.right - 12, y, area.right - 6, y + tall}, kGreyed, 3);
+    }
+    draw_text(kLogHints.in(language), small_format_.Get(),
+              {left, size.height - 32, right, size.height - 8}, kDim);
+}
+
+// A travel from 0 to 1, from the left; or from -1 to 1, from the middle.
+void LauncherWindow::bar(D2D1_RECT_F rect, float value, bool centred) {
+    panel(rect, kFocusFill, 4);
+    const float wide = rect.right - rect.left;
+    const float from = centred ? rect.left + wide / 2 : rect.left;
+    const float to = from + value * (centred ? wide / 2 : wide);
+    if (std::abs(to - from) >= 1.0f)
+        panel({std::min(from, to), rect.top, std::max(from, to), rect.bottom},
+              kAccent, 4);
+    if (centred)
+        panel({from - 1, rect.top - 3, from + 1, rect.bottom + 3}, kDim, 0);
+}
+
+void LauncherWindow::draw_wheel_live(D2D1_RECT_F area) {
+    using input::wheel::Control;
+    const auto language = state_.language;
+    const auto inner = card(area, kWheelLive.in(language));
+    if (!wheel_.setup())
+        return; // forgotten since the last reading
+    const auto& commands = wheel_.commands();
+    const auto& sources = wheel_.setup()->sources;
+    constexpr std::array kPedals{Control::throttle, Control::brake,
+                                 Control::clutch, Control::handbrake};
+    const auto bars =
+        1 + std::ranges::count_if(kPedals, [&](Control control) {
+            return sources[static_cast<std::size_t>(control)].has_value();
+        });
+    // In a small window: two columns, and the bars alone.
+    const bool tight =
+        inner.top + 44 + 28 * static_cast<float>(bars) + 26 > area.bottom;
+    if (!tight)
+        draw_text(kWheelTry.in(language), small_format_.Get(),
+                  {inner.left, inner.top - 2, inner.right, inner.top + 34},
+                  kDim);
+    float y = tight ? inner.top : inner.top + 44;
+    const float middle = (inner.left + inner.right) / 2;
+    bool second = false;
+    const auto line = [&](std::string_view name, float value, bool centred) {
+        const float from = second ? middle + 14 : inner.left;
+        const float to = tight && !second ? middle - 14 : inner.right;
+        draw_text(name, reason_format_.Get(), {from, y, from + 120, y + 22},
+                  kText);
+        bar({from + 130, y + 5, to, y + 15}, value, centred);
+        second = tight && !second;
+        if (!second)
+            y += tight ? 24 : 28;
+    };
+    line(page_title(Page::wheel).in(language), input::wheel::steering(commands),
+         true);
+    for (const auto control : {Control::throttle, Control::brake,
+                               Control::clutch, Control::handbrake})
+        if (const auto index = static_cast<std::size_t>(control);
+            sources[index])
+            line(wheel_control_name(control).in(language), commands[index],
+                 false);
+    if (second)
+        y += 24;
+    // The gear in place, then every button held.
+    std::string held;
+    if (input::wheel::has_gate(*wheel_.setup())) {
+        const int gear = input::wheel::gate_gear(commands);
+        held = gear < 0
+                   ? std::string(
+                         wheel_control_name(Control::gear_reverse).in(language))
+               : gear == 0 ? std::string(kNeutral.in(language))
+                           : std::format("{} {}", kGear.in(language), gear);
+    }
+    for (std::size_t i = 0; i < input::wheel::kControls; ++i) {
+        const auto control = static_cast<Control>(i);
+        if (input::wheel::takes_axis(control) ||
+            (control >= Control::gear_reverse && control <= Control::gear_7) ||
+            commands[i] < 0.5f)
+            continue;
+        held += (held.empty() ? "" : "   ") +
+                std::string(wheel_control_name(control).in(language));
+    }
+    if (y + 24 < area.bottom)
+        draw_text(held, value_format_.Get(),
+                  {inner.left, y, inner.right, y + 26}, kGood);
+}
+
+void LauncherWindow::draw_wheel_buttons(const std::vector<Row>& rows,
+                                        float left, float right, float top) {
+    const auto count = static_cast<float>(rows.size());
+    const float wide = (right - left - kGap * (count - 1)) / count;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const float x = left + (wide + kGap) * static_cast<float>(i);
+        const D2D1_RECT_F rect{x, top, x + wide, top + 44};
+        const bool focused = !state_.rail_focus && state_.focus == i;
+        panel(rect, focused ? kFocusFill : kPanel, 8);
+        ring(rect, focused ? kAccent : kEdge, focused ? 2.0f : 1.0f, 8);
+        draw_text(rows[i].label.in(state_.language), label_format_.Get(),
+                  {rect.left + 14, rect.top + 11, rect.right - 8, rect.bottom},
+                  rows[i].enabled ? kText : kGreyed);
+        hits_.push_back({rect, HitKind::row, i});
+    }
+}
+
+// The wheel page: what is plugged in, the assistant or the way to it, then
+// the commands as the game will receive them.
+void LauncherWindow::draw_wheel(D2D1_SIZE_F size) {
+    const auto language = state_.language;
+    const float left = kRailWidth + 28;
+    const float right = size.width - 24;
+    const auto rows = rows_of(state_);
+    draw_text(page_title(Page::wheel).in(language), title_format_.Get(),
+              {left, 22, right, 64}, kText);
+    draw_text((wheel_.assistant() ? kSetupHints : kHints).in(language),
+              small_format_.Get(),
+              {left, size.height - 40, right, size.height - 12}, kDim);
+    if (const auto* assistant = wheel_.assistant()) {
+        const auto control = assistant->control();
+        const D2D1_RECT_F area{left, 84, right, 380};
+        panel(area, kPanel, kRound);
+        ring(area, kAccent, 1.0f, kRound);
+        const auto step = std::format("{} / {}", assistant->step() + 1,
+                                      input::wheel::Assistant::kSteps);
+        draw_text(
+            wheel_control_name(control).in(language), kicker_format_.Get(),
+            {area.left + 28, area.top + 24, area.right - 120, area.top + 48},
+            kAccent);
+        draw_text(
+            step, right_format_.Get(),
+            {area.right - 120, area.top + 24, area.right - 28, area.top + 48},
+            kDim);
+        draw_text(
+            wheel_step_text(control).in(language), title_format_.Get(),
+            {area.left + 28, area.top + 58, area.right - 28, area.top + 138},
+            kText);
+        const bool travels = input::wheel::takes_axis(control);
+        if (travels)
+            bar({area.left + 28, area.top + 152, area.right - 28,
+                 area.top + 166},
+                assistant->travel(), false);
+        std::string note((input::wheel::needs_axis(control) ? kWheelPedalHint
+                          : travels                         ? kWheelOptionalHint
+                                                            : kWheelButtonHint)
+                             .in(language));
+        UINT32 colour = kDim;
+        if (assistant->note() == input::wheel::Note::unplugged) {
+            note = kWheelUnplugged.in(language);
+            colour = kTroubleText;
+        } else if (assistant->note() == input::wheel::Note::already_used) {
+            const auto name =
+                wheel_control_name(assistant->used_by()).in(language);
+            note = language == Language::french
+                       ? std::format("Déjà pris par « {} ». Choisissez une "
+                                     "autre commande.",
+                                     name)
+                       : std::format("Already used by \"{}\". Choose another "
+                                     "control.",
+                                     name);
+            colour = kTroubleText;
+        }
+        draw_text(
+            note, body_format_.Get(),
+            {area.left + 28, area.top + 180, area.right - 28, area.top + 226},
+            colour);
+        draw_wheel_buttons(rows, area.left + 28, area.right - 28,
+                           area.bottom - 62);
+        return;
+    }
+    float y = 84;
+    visible_top_ = 0;
+    visible_bottom_ = size.height;
+    if (!state_.wheel_devices.empty()) {
+        const float tall =
+            60 + 24 * static_cast<float>(state_.wheel_devices.size());
+        const auto inner =
+            card({left, y, right, y + tall}, kWheelDevices.in(language));
+        for (std::size_t i = 0; i < state_.wheel_devices.size(); ++i) {
+            const float line = inner.top + 24 * static_cast<float>(i);
+            dot(inner.left + 5, line + 9, kGood);
+            draw_text(state_.wheel_devices[i], reason_format_.Get(),
+                      {inner.left + 18, line, inner.right, line + 22}, kText);
+        }
+        y += tall + kGap;
+    }
+    if (state_.wheel_ready && !state_.wheel_devices.empty()) {
+        // Side by side: room is left for the live card with four devices.
+        draw_wheel_buttons(rows, left, right, y);
+        y += 44 + kGap;
+    } else {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            draw_row(rows[i], i, left, right, y, kRowHeight);
+            y += kRowHeight + kRowGap;
+        }
+        y += kGap - kRowGap;
+    }
+    if (state_.wheel_ready) {
+        const float bottom = std::min(y + 262, size.height - 48);
+        if (bottom > y + 150)
+            draw_wheel_live({left, y, right, bottom});
+        return;
+    }
+    draw_text((wheel_not_kept_ ? kWheelNotKept : kWheelNotSetUp).in(language),
+              body_format_.Get(), {left + 4, y, right, y + 70},
+              wheel_not_kept_ ? kTroubleText : kDim);
+}
+
+// Every tick of the controller's timer; drawn again thirty times a second at
+// most, and only while the page is shown.
+void LauncherWindow::poll_wheel() {
+    const bool wanted = state_.page == Page::wheel && !IsIconic(hwnd_);
+    if (!wanted) {
+        if (wheel_.shown()) {
+            wheel_.hide();
+            state_.wheel_running = false;
+        }
+        return;
+    }
+    wheel_.show();
+    std::string error;
+    const bool running = state_.wheel_running;
+    const auto now = GetTickCount64();
+    if (!wheel_.poll(state_, now, error)) {
+        wheel_not_kept_ = true;
+        log("wheel setup not saved: " + error);
+    }
+    if (running != state_.wheel_running)
+        state_.focus = 0;
+    if (now - wheel_drawn_at_ >= 32) {
+        wheel_drawn_at_ = now;
+        invalidate();
+    }
+}
+
+void LauncherWindow::follow_games_page() {
+    if (state_.page != Page::games) {
+        games_listed_ = false;
+        game_log_.reset();
+        log_shown_.clear();
+        return;
+    }
+    // Back from a log: a game may have ended meanwhile.
+    if (!games_listed_ || (!state_.game_open && game_log_read_))
+        list_games();
+}
+
+void LauncherWindow::list_games() {
+    games_ = played_sessions(context_.root, state_.game_running);
+    game_log_read_ = false;
+    state_.games.clear();
+    for (const auto& game : games_)
+        state_.games.push_back({game_title(game, utc_offset_, true),
+                                game_title(game, utc_offset_, false)});
+    games_listed_ = true;
+}
+
+void LauncherWindow::open_game() {
+    game_log_.reset();
+    game_log_error_.clear();
+    game_log_read_ = true;
+    if (state_.game < games_.size())
+        game_log_ =
+            read_game_log(context_.root, games_[state_.game], game_log_error_);
+    if (!game_log_)
+        log("game log not read: " + game_log_error_);
+    filter_log();
+}
+
+// The latest lines first in view: how the game ended.
+void LauncherWindow::filter_log() {
+    log_shown_.clear();
+    if (game_log_)
+        for (std::size_t i = 0; i < game_log_->lines.size(); ++i)
+            if (!state_.trouble_only || game_log_->lines[i].problem)
+                log_shown_.push_back(i);
+    state_.log_lines = log_shown_.size();
+    state_.log_top = log_shown_.size();
+}
+
+void LauncherWindow::share_game() {
+    if (state_.game >= games_.size())
+        return;
+    auto report =
+        gather_test_report(context_.root, to_string(context_.installed),
+                           values_, state_.game_running);
+    GameLog missing;
+    if (!game_log_)
+        missing.lines.push_back(
+            {0, "[" + game_log_missing(game_log_error_) + "]"});
+    add_game(report, games_[state_.game], game_log_ ? *game_log_ : missing);
+    std::string error;
+    const auto file = save_test_report(context_.root, report, error);
+    state_.log_shared = file.empty() ? kNotShared : kShared;
+    if (file.empty())
+        log("game report not written: " + error);
+    else
+        show_in_folder(file);
+}
+
+// Its folder in Windows, with the file selected.
+void LauncherWindow::show_in_folder(const std::filesystem::path& file) {
+    const std::wstring select = L"/select,\"" + file.wstring() + L"\"";
+    ShellExecuteW(hwnd_, L"open", L"explorer.exe", select.c_str(), nullptr,
+                  SW_SHOWNORMAL);
+}
+
 std::uint64_t LauncherWindow::now_ms() const {
     return now_ms_ != 0 ? now_ms_ : unix_ms_now();
 }
@@ -992,6 +1492,14 @@ HRESULT LauncherWindow::draw_frame() {
     draw_rail(size.height, uninstalling);
     if (state_.page == Page::home && !state_.trials) {
         draw_home(size);
+        return target_->EndDraw();
+    }
+    if (state_.page == Page::games && state_.game_open) {
+        draw_log(size);
+        return target_->EndDraw();
+    }
+    if (state_.page == Page::wheel) {
+        draw_wheel(size);
         return target_->EndDraw();
     }
     const float left = kRailWidth + 28;
@@ -1134,6 +1642,67 @@ void LauncherWindow::carry_out(const Effect& effect) {
                       SW_SHOWNORMAL);
         break;
     }
+    case EffectKind::make_test_report: {
+        std::string error;
+        const auto file = save_test_report(
+            context_.root,
+            gather_test_report(context_.root, to_string(context_.installed),
+                               values_, state_.game_running),
+            error);
+        state_.test_report = file.empty() ? kTestReportFailed : kTestReportMade;
+        if (file.empty()) {
+            log("test report not written: " + error);
+            break;
+        }
+        show_in_folder(file);
+        break;
+    }
+    case EffectKind::start_wheel:
+        wheel_not_kept_ = false;
+        wheel_.start();
+        state_.wheel_running = wheel_.assistant() != nullptr;
+        poll_wheel(); // the buttons of the new step, before they are drawn
+        break;
+    case EffectKind::skip_wheel:
+        wheel_.skip();
+        poll_wheel(); // may have been the last step
+        break;
+    case EffectKind::back_wheel:
+        wheel_.back();
+        poll_wheel();
+        break;
+    case EffectKind::stop_wheel:
+        wheel_.stop();
+        state_.wheel_running = false;
+        break;
+    case EffectKind::force_wheel:
+        if (std::string error; !wheel_.set_force(state_.wheel_force, error)) {
+            wheel_not_kept_ = true;
+            log("wheel strength not saved: " + error);
+        }
+        break;
+    case EffectKind::forget_wheel:
+        if (std::string error; !wheel_.forget(error))
+            log("wheel setup not removed: " + error);
+        state_.wheel_ready = wheel_.setup().has_value();
+        break;
+    case EffectKind::open_game:
+        open_game();
+        break;
+    case EffectKind::filter_log:
+        filter_log();
+        break;
+    case EffectKind::share_game:
+        share_game();
+        break;
+    case EffectKind::open_game_folder:
+        if (state_.game < games_.size()) {
+            const auto folder =
+                session_folder(context_.root) / widen(games_[state_.game].name);
+            ShellExecuteW(hwnd_, L"explore", folder.c_str(), nullptr, nullptr,
+                          SW_SHOWNORMAL);
+        }
+        break;
     case EffectKind::open_community:
         ShellExecuteW(hwnd_, L"open", kCommunityPage, nullptr, nullptr,
                       SW_SHOWNORMAL);
@@ -1166,6 +1735,7 @@ void LauncherWindow::carry_out(const Effect& effect) {
 
 void LauncherWindow::input(Input value) {
     carry_out(handle_input(state_, value, values_, capabilities_));
+    follow_games_page();
     invalidate();
 }
 
@@ -1178,6 +1748,8 @@ void LauncherWindow::click(float x, float y) {
             state_.page = kPages[it->index];
             state_.focus = 0;
             state_.rail_focus = false;
+            state_.game_open = false;
+            follow_games_page();
             invalidate();
             return;
         case HitKind::row: {
@@ -1825,6 +2397,9 @@ void LauncherWindow::end_session(bool closing) {
         show_last_session(*last);
     if (own)
         record_game();
+    // The game just played joins the list, unless one is being read.
+    if (state_.page == Page::games && !state_.game_open)
+        list_games();
     // The player's live record of the session goes with it.
     if (own && !session_report_.empty())
         DeleteFileW(live_session_path(session_report_).c_str());
@@ -2390,6 +2965,12 @@ LRESULT LauncherWindow::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         case VK_BACK:
             input(Input::back);
             break;
+        case VK_PRIOR:
+            input(Input::scroll_up);
+            break;
+        case VK_NEXT:
+            input(Input::scroll_down);
+            break;
         case VK_TAB:
             input(GetKeyState(VK_SHIFT) < 0 ? Input::previous_page
                                             : Input::next_page);
@@ -2412,6 +2993,7 @@ LRESULT LauncherWindow::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_TIMER:
         if (wparam == kPadTimer) {
             poll_pad();
+            poll_wheel();
         } else if (wparam == kHealthTimer) {
             KillTimer(hwnd_, kHealthTimer);
             write_health();
@@ -2471,6 +3053,11 @@ LRESULT LauncherWindow::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             start_player_check();
         return 0;
     case WM_MOUSEWHEEL:
+        // Over an open log, the wheel always scrolls the log.
+        if (state_.page == Page::games && state_.game_open) {
+            state_.rail_focus = false;
+            state_.focus = rows_of(state_).size() - 1;
+        }
         input(GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? Input::up : Input::down);
         return 0;
     case WM_DESTROY:
@@ -2515,6 +3102,8 @@ int LauncherWindow::run() {
         }
     }
     options_file_ = context_.root / L"etat" / L"options.json";
+    if (std::string wheel; wheel_.load(context_.root, wheel), !wheel.empty())
+        log("wheel setup not read: " + wheel);
     std::string text;
     std::string error;
     if (path_exists(options_file_)) {
@@ -2709,6 +3298,16 @@ bool LauncherWindow::render_to_png(const PreviewRequest& request,
     now_ms_ = request.now_ms;
     if (request.controller)
         pad_index_ = 0;
+    if (request.game_log) {
+        game_log_ = parse_game_log(*request.game_log);
+        state_.game_open = true;
+        state_.trouble_only = request.trouble_only;
+        filter_log();
+    }
+    state_.games = request.games;
+    if (state_.page == Page::wheel)
+        wheel_.preview(state_, request.wheel_devices, request.wheel_setup,
+                       request.wheel_states, request.wheel_assistant);
     declare_launcher_capabilities();
     last_session_fr_ = request.last_session.fr;
     last_session_en_ = request.last_session.en;

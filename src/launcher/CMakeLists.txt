@@ -3,7 +3,7 @@
 # that nothing has to be installed on a player's machine.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-set(TDUR_LAUNCHER_VERSION "0.1.1" CACHE STRING
+set(TDUR_LAUNCHER_VERSION "0.1.2" CACHE STRING
     "Version of the launcher package (MAJOR.MINOR.PATCH)")
 
 set(tdur_launcher_core_sources
@@ -17,7 +17,9 @@ set(tdur_launcher_core_sources
     json.cpp
     manifest.cpp
     options.cpp
+    game_log.cpp
     play_history.cpp
+    test_report.cpp
     player.cpp
     shader_preparation.cpp
     presence_session.cpp
@@ -27,7 +29,8 @@ set(tdur_launcher_core_sources
     url_policy.cpp
     win_crypto.cpp
     win_files.cpp
-    win_http.cpp)
+    win_http.cpp
+    "${PROJECT_SOURCE_DIR}/src/input/wheel_map.cpp") # for the test report
 
 # The launcher reads car names from the running game's banks.
 # Rebuild the required sources
@@ -101,8 +104,21 @@ tdur_compile_options(tdur_presence)
 # The window: its model and its drawing (Direct2D, DirectWrite, XInput; WIC
 # for the PNG previews of the tests). Options and the player mode are in the
 # core, shared with the test variants.
-set(tdur_launcher_window_sources ui_art.cpp ui_model.cpp ui_window.cpp)
-set(tdur_launcher_window_libraries d2d1 dwrite xinput windowscodecs ole32)
+set(tdur_launcher_window_sources ui_art.cpp ui_model.cpp ui_window.cpp
+    wheel_page.cpp)
+set(tdur_launcher_window_libraries d2d1 dwrite xinput windowscodecs ole32
+    tdur_launcher_wheel)
+
+# The wheel's assistant and devices, with the launcher's static runtime.
+add_library(tdur_launcher_wheel STATIC
+    "${PROJECT_SOURCE_DIR}/src/input/wheel_assistant.cpp"
+    "${PROJECT_SOURCE_DIR}/src/input/wheel_devices.cpp")
+target_include_directories(tdur_launcher_wheel PUBLIC
+    "${PROJECT_SOURCE_DIR}/include")
+target_compile_definitions(tdur_launcher_wheel PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_link_libraries(tdur_launcher_wheel PUBLIC dxguid)
+tdur_compile_options(tdur_launcher_wheel)
 
 add_executable(tdur_launcher WIN32 launcher_main.cpp trusted_keys.cpp
     ${tdur_launcher_window_sources} launcher.manifest)
@@ -169,6 +185,14 @@ if(BUILD_TESTING)
     tdur_compile_options(launcher_car_names_test)
     add_test(NAME launcher_car_names COMMAND launcher_car_names_test)
     set_tests_properties(launcher_car_names PROPERTIES TIMEOUT 30)
+
+    # The playtester's report: what it holds and never holds.
+    add_executable(launcher_test_report_test
+        "${PROJECT_SOURCE_DIR}/tests/launcher/test_report_test.cpp")
+    target_link_libraries(launcher_test_report_test PRIVATE tdur_launcher_core)
+    tdur_compile_options(launcher_test_report_test)
+    add_test(NAME launcher_test_report COMMAND launcher_test_report_test)
+    set_tests_properties(launcher_test_report PROPERTIES TIMEOUT 30)
 
     # Options and window model, without a window.
     add_executable(launcher_ui_test

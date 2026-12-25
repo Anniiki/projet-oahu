@@ -1,4 +1,4 @@
-# Projet Oʻahu | Player FAQ (0.1.1)
+# Projet Oʻahu | Player FAQ (0.1.2)
 
 Use this FAQ with the [Player Guide](PLAYER-GUIDE.md) for the controller preview. We checked preparing, playing and removing separately with test tools, not yet with the launcher's own buttons in one run.
 
@@ -48,7 +48,7 @@ If the game freezes, wait about a minute if you can. The preview may save a repo
 - If the game started, look for the matching folder in `joueur\sessions`. Check the time before choosing a folder.
 - If you cannot open the launcher, look in `etat\journaux` inside the installation.
 
-Open a project issue as described in the Player Guide.
+Open a project issue as described in the Player Guide. Attach the file made by **Preferences** > **Create a test report**, once you have read it.
 
 - Windows version, release version and controller model
 - Last step that worked and the first step that failed
@@ -61,5 +61,5 @@ Remove names and personal paths from anything you share. A crash file can includ
 ## 6. Which problems are still open?
 
 - In an earlier test on one PC, the game crashed when starting a new game after creating a profile. A similar crash had occurred without the mod. We could not determine the cause at the time. It did not happen in our new game with release 0.1.0. Tell us if you were creating a profile or loading one.
-- We still need to check PlayStation controllers and switching controllers in the game. This release does not support steering wheels or force feedback.
+- We still need to check PlayStation controllers and switching controllers in the game. Steering wheels and force feedback are new in this release, and no real wheel has been tried yet.
 - If the map gets stuck loading or traffic stutters, say which one you saw and whether the rest of the picture kept moving. There is no confirmed general fix for traffic stutter in this release.

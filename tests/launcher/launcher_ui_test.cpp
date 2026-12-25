@@ -471,6 +471,36 @@ void test_video_options() {
         "under the game's settings, detail and brightness greyed");
 }
 
+// Texture filtering at its best by default, never sent to a player mode
+// that does not know it, left to the game under its own preset.
+void test_texture_filter() {
+    const auto* filter = find_option("graphics.anisotropy");
+    expect(filter != nullptr && filter->section == Section::graphics,
+           "ui: texture filtering in the graphics section");
+    if (!filter)
+        return;
+    OptionValues values;
+    Capabilities older, current;
+    older.names = {"play", "graphics-settings", "graphics-detail"};
+    current.names = older.names;
+    current.names.push_back("texture-filter");
+    const auto passed = [&](const Capabilities& player) -> std::string {
+        for (const auto& option :
+             resolve_for(Target::retail_166a, values, player))
+            if (option.id == "graphics.anisotropy")
+                return option.value;
+        return {};
+    };
+    expect(passed(older).empty() && passed(current) == "16",
+           "ui: 16x by default, for the player modes that know it");
+    expect(values.set("graphics.anisotropy", "off") &&
+               passed(current) == "off" &&
+               !values.set("graphics.anisotropy", "32"),
+           "ui: the player can keep the game's filter");
+    values.set("graphics.preset", "game-defaults");
+    expect(passed(current).empty(), "ui: nothing under the game's settings");
+}
+
 void test_system_preferences() {
     expect(game_code_of("fr-BE") == "fr" && game_code_of("en-US") == "us" &&
                game_code_of("de-DE") == "ge" && game_code_of("es-ES") == "sp" &&
@@ -612,6 +642,142 @@ void test_navigation() {
     for (std::size_t i = 0; i < std::size(kPages) * 2; ++i)
         handle_input(state, Input::previous_page, values, none);
     expect(state.page == Page::home, "ui: pages wrap around");
+}
+
+// The playtester's report: last row of the preferences, also while
+// the game runs; its label then says what became of it.
+void test_report_row() {
+    OptionValues values;
+    UiState state;
+    state.page = Page::preferences;
+    state.game_running = true;
+    auto rows = rows_of(state);
+    expect(rows.size() > 1 && rows.back().kind == RowKind::test_report &&
+               rows.back().enabled &&
+               rows[rows.size() - 2].kind == RowKind::open_logs,
+           "ui: test report row last on the preferences page");
+    state.focus = rows.size() - 1;
+    expect(handle_input(state, Input::activate, values, {}).kind ==
+               EffectKind::make_test_report,
+           "ui: the test report row asks for the report");
+    state.test_report = {"Rapport créé", "Report created"};
+    expect(rows_of(state).back().label.en == "Report created",
+           "ui: the test report row says what became of it");
+}
+
+// The wheel page: nothing to set up without a device, then the
+// assistant with its three buttons side by side.
+void test_wheel_page() {
+    OptionValues values;
+    UiState state;
+    state.page = Page::wheel;
+    const auto press = [&](Input input) {
+        return handle_input(state, input, values, {}).kind;
+    };
+    expect(rows_of(state).size() == 1 &&
+               rows_of(state)[0].kind == RowKind::text &&
+               press(Input::activate) == EffectKind::none,
+           "ui: no wheel, no setup");
+    state.wheel_devices = {"Wheel"};
+    expect(press(Input::activate) == EffectKind::start_wheel,
+           "ui: a wheel can be set up");
+    state.game_running = true;
+    expect(press(Input::activate) == EffectKind::none,
+           "ui: no setup while the game runs");
+    state.game_running = false;
+    state.wheel_running = true;
+    expect(rows_of(state).size() == 3 &&
+               press(Input::activate) == EffectKind::none,
+           "ui: a needed step is not skipped");
+    state.wheel_can_skip = true;
+    expect(press(Input::activate) == EffectKind::skip_wheel,
+           "ui: another one is");
+    press(Input::right);
+    expect(press(Input::activate) == EffectKind::none,
+           "ui: nothing before the first step");
+    state.wheel_can_back = true;
+    expect(press(Input::activate) == EffectKind::back_wheel,
+           "ui: the step before");
+    press(Input::left);
+    press(Input::right);
+    press(Input::right);
+    press(Input::right);
+    expect(state.focus == 2 && press(Input::activate) == EffectKind::stop_wheel,
+           "ui: the assistant stops");
+    expect(press(Input::back) == EffectKind::stop_wheel && !state.rail_focus,
+           "ui: back closes the assistant first");
+    press(Input::next_page);
+    expect(!state.wheel_running, "ui: another page closes the assistant");
+    state.page = Page::wheel;
+    state.wheel_ready = true;
+    state.wheel_force = 30;
+    state.focus = 0;
+    press(Input::right);
+    expect(state.focus == 1 &&
+               press(Input::activate) == EffectKind::force_wheel &&
+               state.wheel_force == 45,
+           "ui: the forces, one step up");
+    state.wheel_force = 100;
+    expect(press(Input::activate) == EffectKind::force_wheel &&
+               state.wheel_force == 0,
+           "ui: after the whole strength, none");
+    state.focus = 2;
+    expect(rows_of(state).size() == 3 &&
+               press(Input::activate) == EffectKind::forget_wheel &&
+               state.focus == 0,
+           "ui: the setup can be forgotten");
+}
+
+// The games page: a list, then one game with its four buttons and
+// its log, scrolled without leaving the lines there are.
+void test_games_page() {
+    OptionValues values;
+    UiState state;
+    state.page = Page::games;
+    const auto press = [&](Input input) {
+        return handle_input(state, input, values, {}).kind;
+    };
+    expect(rows_of(state).size() == 1 &&
+               rows_of(state)[0].kind == RowKind::text,
+           "ui: no game played yet");
+    state.games = {{"a", "a"}, {"b", "b"}, {"c", "c"}};
+    press(Input::down);
+    expect(press(Input::activate) == EffectKind::open_game && state.game == 1 &&
+               state.game_open && rows_of(state).size() == 5 &&
+               state.focus == 4,
+           "ui: a game opens on its log");
+    state.log_lines = 100;
+    state.log_visible = 20;
+    state.log_top = 100;
+    press(Input::down);
+    expect(state.log_top == 80, "ui: the log stops at its last lines");
+    press(Input::up);
+    expect(state.log_top == 77 && state.focus == 4, "ui: the log scrolls");
+    press(Input::scroll_up);
+    expect(state.log_top == 58, "ui: the log scrolls by a screen");
+    for (int i = 0; i < 40; ++i)
+        press(Input::up);
+    expect(state.log_top == 0 && state.focus == 0,
+           "ui: above the log, its buttons");
+    press(Input::right);
+    expect(press(Input::activate) == EffectKind::filter_log &&
+               state.trouble_only,
+           "ui: the trouble only");
+    press(Input::right);
+    expect(press(Input::activate) == EffectKind::share_game,
+           "ui: the file of this game");
+    press(Input::right);
+    expect(press(Input::activate) == EffectKind::open_game_folder,
+           "ui: the folder of this game");
+    press(Input::right);
+    expect(state.focus == 3, "ui: no button after the last one");
+    press(Input::back);
+    expect(!state.game_open && state.focus == 1 && !state.rail_focus,
+           "ui: back to the game in the list");
+    press(Input::activate);
+    press(Input::next_page);
+    expect(state.page == Page::preferences && !state.game_open,
+           "ui: another page closes the game");
 }
 
 // The game folder on the gameplay page: its row says the folder or
@@ -1374,7 +1540,11 @@ int main() {
     test_resolution();
     test_applied_options();
     test_video_options();
+    test_texture_filter();
     test_system_preferences();
+    test_report_row();
+    test_games_page();
+    test_wheel_page();
     test_launch_record();
     test_trials_model();
     test_navigation();

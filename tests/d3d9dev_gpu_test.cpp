@@ -289,6 +289,113 @@ bool read_back(IDirect3DDevice9* d, IDirect3DSurface9* target, UINT width,
     return true;
 }
 
+// Our device only, once its refusals were counted: some are wanted here.
+void lock_ways(IDirect3DDevice9* d) {
+    d->BeginScene();
+    // The other ways to lock them: nothing goes stale, and
+    // a lock inside another one is of the same bytes or refused.
+    ComPtr<IDirect3DVertexBuffer9> both;
+    ComPtr<IDirect3DVertexBuffer9> dynamic;
+    if (FAILED(
+            d->CreateVertexBuffer(64, 0, 0, D3DPOOL_DEFAULT, &both, nullptr)) ||
+        FAILED(d->CreateVertexBuffer(64, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+                                     0, D3DPOOL_DEFAULT, &dynamic, nullptr))) {
+        check(false, "locked buffers");
+        return;
+    }
+    const auto put = [&](DWORD flags, int value) {
+        void* at = nullptr;
+        const HRESULT locked = both->Lock(0, 64, &at, flags);
+        if (SUCCEEDED(locked)) {
+            std::memset(at, value, 64);
+            both->Unlock();
+        }
+        return SUCCEEDED(locked);
+    };
+    bool wrote = true;
+    for (int i = 1; i <= 6; ++i) {
+        wrote = put(0, i) && wrote;
+    }
+    wrote = put(D3DLOCK_NO_DIRTY_UPDATE, 77) && wrote;
+    void* first = nullptr;
+    void* second = nullptr;
+    both->Lock(0, 0, &first, D3DLOCK_READONLY);
+    check(wrote && first != nullptr &&
+              *static_cast<const unsigned char*>(first) == 77,
+          "last bytes after a lock without dirty update");
+    check(both->Lock(0, 0, &second, 0) == D3DERR_INVALIDCALL,
+          "static lock inside a read-only one refused");
+    both->Unlock();
+    both->Lock(0, 0, &first, D3DLOCK_NO_DIRTY_UPDATE);
+    check(both->Lock(0, 0, &second, 0) == D3DERR_INVALIDCALL,
+          "static lock inside another refused");
+    both->Unlock();
+    for (const DWORD outer :
+         {DWORD{0}, DWORD{D3DLOCK_READONLY}, DWORD{D3DLOCK_NOOVERWRITE},
+          DWORD{D3DLOCK_DISCARD}}) {
+        for (const DWORD inner :
+             {DWORD{0}, DWORD{D3DLOCK_READONLY}, DWORD{D3DLOCK_NOOVERWRITE},
+              DWORD{D3DLOCK_DISCARD}}) {
+            // The GPU reads the version that is there.
+            d->SetStreamSource(0, dynamic.Get(), 0, 16);
+            d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+            first = second = nullptr;
+            dynamic->Lock(0, 0, &first, outer);
+            dynamic->Lock(0, 0, &second, inner);
+            check(first != nullptr && first == second,
+                  "dynamic lock inside another: the same bytes");
+            dynamic->Unlock();
+            dynamic->Unlock();
+        }
+    }
+    // Large versions, all in the queue: the game must never wait for one.
+    ComPtr<IDirect3DVertexBuffer9> large;
+    dev::DirectStats before;
+    dev::DirectStats after;
+    if (FAILED(d->CreateVertexBuffer(300U << 10,
+                                     D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0,
+                                     D3DPOOL_DEFAULT, &large, nullptr))) {
+        check(false, "large dynamic buffer");
+        return;
+    }
+    d->SetStreamSource(0, large.Get(), 0, 16);
+    dev::direct_device_stats(d, before);
+    for (int i = 0; i < 64; ++i) {
+        void* at = nullptr;
+        if (SUCCEEDED(large->Lock(0, 0, &at, D3DLOCK_DISCARD))) {
+            std::memset(at, i, 300U << 10);
+            large->Unlock();
+        }
+        d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+    }
+    dev::direct_device_stats(d, after);
+    check(after.thread_waits <= before.thread_waits + 1,
+          "64 large versions without waiting");
+    // One page each, far more pages than megabytes.
+    ComPtr<IDirect3DVertexBuffer9> single;
+    if (FAILED(d->CreateVertexBuffer(100U << 10,
+                                     D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0,
+                                     D3DPOOL_DEFAULT, &single, nullptr))) {
+        check(false, "dynamic buffer of one page");
+        return;
+    }
+    d->SetStreamSource(0, single.Get(), 0, 16);
+    dev::direct_device_stats(d, before);
+    for (int i = 0; i < 500; ++i) {
+        void* at = nullptr;
+        if (SUCCEEDED(single->Lock(0, 0, &at, D3DLOCK_DISCARD))) {
+            std::memset(at, i, 64);
+            single->Unlock();
+        }
+        d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+    }
+    dev::direct_device_stats(d, after);
+    check(after.thread_waits <= before.thread_waits + 1,
+          "500 pages of one block without waiting");
+    d->SetStreamSource(0, nullptr, 0, 0);
+    d->EndScene();
+}
+
 // One menu-like frame: textures of four formats with blending, alpha test,
 // clip plane, render to texture, depth, culling, dynamic and static buffers,
 // fan, UP draws, scissor, MSAA resolve. `msaa` only when both devices have it.
@@ -666,6 +773,91 @@ bool render_frame(IDirect3DDevice9* d, bool msaa, Image& out,
         coverage->Issue(D3DISSUE_END);
         coverage.Reset(); // heap and readback still in flight
     }
+
+    // Static buffers rewritten between draws, as the game does at every frame:
+    // each draw must see the bytes of its own turn.
+    ComPtr<IDirect3DVertexBuffer9> again, kept, plain;
+    if (!hr_ok(d->CreateVertexBuffer(8 * sizeof(Vertex), D3DUSAGE_WRITEONLY, 0,
+                                     D3DPOOL_DEFAULT, &again, nullptr),
+               "rewritten buffer", why) ||
+        !hr_ok(d->CreateVertexBuffer(8 * sizeof(Vertex), 0, 0, D3DPOOL_MANAGED,
+                                     &kept, nullptr),
+               "rewritten managed buffer", why) ||
+        !hr_ok(d->CreateVertexBuffer(8 * sizeof(Vertex),
+                                     D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0,
+                                     D3DPOOL_DEFAULT, &plain, nullptr),
+               "dynamic buffer without flags", why) ||
+        !hr_ok(plain->Lock(0, 0, &data, D3DLOCK_DISCARD), "plain fill", why)) {
+        return false;
+    }
+    std::memset(data, 0, 8 * sizeof(Vertex));
+    q = quad(8.25F, 208.25F, 18.25F, 214.25F, 0.5F, 0xffffffffU);
+    std::memcpy(data, q.data(), sizeof(q));
+    plain->Unlock();
+    if (!hr_ok(again->Lock(0, 0, &data, 0), "rewritten fill", why)) {
+        return false;
+    }
+    std::memset(data, 0, 8 * sizeof(Vertex));
+    q = quad(8.25F, 196.25F, 18.25F, 204.25F, 0.5F, 0xffffffffU);
+    std::memcpy(data, q.data(), sizeof(q));
+    again->Unlock();
+    d->SetStreamSource(0, again.Get(), 0, sizeof(Vertex));
+    std::array<Vertex, 8> expected{};
+    for (unsigned i = 0; i < 12; ++i) {
+        const float x = 28.25F + 20.0F * static_cast<float>(i);
+        q = quad(x, 196.25F, x + 10.0F, 204.25F, 0.5F,
+                 0xff000000U | (0x15U * i << 16) | (0xffU - 0x13U * i));
+        const UINT part = i % 2 == 0 ? 0 : 4;
+        if (!hr_ok(
+                again->Lock(4 * sizeof(Vertex), 4 * sizeof(Vertex), &data, 0),
+                "rewritten lock", why)) {
+            return false;
+        }
+        std::memcpy(data, q.data(), sizeof(q));
+        again->Unlock();
+        d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 4, 2);
+        if (!hr_ok(
+                kept->Lock(part * sizeof(Vertex), 4 * sizeof(Vertex), &data, 0),
+                "rewritten managed lock", why)) {
+            return false;
+        }
+        std::memcpy(data, q.data(), sizeof(q));
+        std::ranges::copy(q, expected.begin() + part);
+        kept->Unlock();
+    }
+    // The same without a flag on a dynamic buffer: the first four vertices
+    // must be there in every version.
+    d->SetStreamSource(0, plain.Get(), 0, sizeof(Vertex));
+    for (unsigned i = 0; i < 12; ++i) {
+        const float x = 28.25F + 20.0F * static_cast<float>(i);
+        q = quad(x, 208.25F, x + 10.0F, 214.25F, 0.5F,
+                 0xff000000U | (0x13U * i << 8) | (0xffU - 0x15U * i));
+        if (!hr_ok(
+                plain->Lock(4 * sizeof(Vertex), 4 * sizeof(Vertex), &data, 0),
+                "plain lock", why)) {
+            return false;
+        }
+        std::memcpy(data, q.data(), sizeof(q));
+        plain->Unlock();
+        d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 4, 2);
+        d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+        if (i % 4 == 3) { // rewritten where no draw reads
+            q = quad(8.25F, 208.25F, 18.25F, 214.25F, 0.5F,
+                     0xff0000ffU + (i << 12));
+            plain->Lock(0, 4 * sizeof(Vertex), &data, D3DLOCK_DISCARD);
+            std::memcpy(data, q.data(), sizeof(q));
+            plain->Unlock();
+        }
+    }
+    d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+    d->SetStreamSource(0, again.Get(), 0, sizeof(Vertex));
+    d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2); // never touched again
+    if (!hr_ok(kept->Lock(0, 0, &data, D3DLOCK_READONLY), "read again", why)) {
+        return false;
+    }
+    check(std::memcmp(data, expected.data(), sizeof(expected)) == 0,
+          "rewritten bytes read again");
+    kept->Unlock();
 
     q = quad(67.25F, 130.25F, 77.25F, 140.25F, 0.5F, 0xff5588aaU);
     const DWORD fan32[] = {0, 1, 3, 2};
@@ -1795,6 +1987,134 @@ long long census_field(const std::string& line, const std::string& name) {
     return std::atoll(line.c_str() + at + name.size() + 1);
 }
 
+// What a Get method answers right after the calls, told as numbers
+// so that two devices compare. Objects are named by their number.
+std::vector<DWORD> state_answers(IDirect3DDevice9* d) {
+    std::vector<DWORD> said;
+    ComPtr<IDirect3DTexture9> made[2];
+    ComPtr<IDirect3DVertexBuffer9> buffer;
+    for (auto& t : made) {
+        if (FAILED(d->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8,
+                                    D3DPOOL_MANAGED, &t, nullptr))) {
+            return said;
+        }
+    }
+    if (FAILED(d->CreateVertexBuffer(256, D3DUSAGE_WRITEONLY, 0,
+                                     D3DPOOL_MANAGED, &buffer, nullptr))) {
+        return said;
+    }
+    IDirect3DTexture9* const names[2] = {made[0].Get(), made[1].Get()};
+    const auto texture = [&](DWORD stage) {
+        ComPtr<IDirect3DBaseTexture9> t;
+        said.push_back(static_cast<DWORD>(d->GetTexture(stage, &t)));
+        said.push_back(t.Get() == names[0]   ? 1
+                       : t.Get() == names[1] ? 2
+                       : t                   ? 3
+                                             : 0);
+    };
+    const auto states = [&] {
+        DWORD v = 0;
+        for (auto s : {D3DRS_ZENABLE, D3DRS_CULLMODE, D3DRS_ALPHABLENDENABLE}) {
+            said.push_back(static_cast<DWORD>(d->GetRenderState(s, &v)));
+            said.push_back(v);
+        }
+        said.push_back(
+            static_cast<DWORD>(d->GetSamplerState(2, D3DSAMP_MINFILTER, &v)));
+        said.push_back(v);
+        said.push_back(
+            static_cast<DWORD>(d->GetTextureStageState(1, D3DTSS_COLOROP, &v)));
+        said.push_back(v);
+        said.push_back(static_cast<DWORD>(d->GetFVF(&v)));
+        said.push_back(v);
+        ComPtr<IDirect3DVertexBuffer9> bound;
+        UINT offset = 0, stride = 0;
+        said.push_back(static_cast<DWORD>(
+            d->GetStreamSource(0, &bound, &offset, &stride)));
+        said.push_back(bound == buffer ? 1 : bound ? 2 : 0);
+        ComPtr<IDirect3DSurface9> target, depth;
+        said.push_back(static_cast<DWORD>(d->GetRenderTarget(0, &target)));
+        said.push_back(static_cast<DWORD>(d->GetDepthStencilSurface(&depth)));
+        said.push_back(target ? 1 : 0);
+    };
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+    states();
+    ComPtr<IDirect3DStateBlock9> whole, recorded;
+    said.push_back(static_cast<DWORD>(d->CreateStateBlock(D3DSBT_ALL, &whole)));
+    d->SetTexture(0, names[0]);
+    d->SetTexture(3, names[1]);
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
+    d->SetSamplerState(2, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    d->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    d->SetStreamSource(0, buffer.Get(), 16, 24);
+    d->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+    texture(0);
+    texture(3);
+    states();
+    whole->Capture();
+    // Given back while bound, then asked again: the same object, alive.
+    made[1].Reset();
+    texture(3);
+    {
+        ComPtr<IDirect3DBaseTexture9> again;
+        d->GetTexture(3, &again);
+        D3DSURFACE_DESC desc{};
+        said.push_back(again && again->GetType() == D3DRTYPE_TEXTURE &&
+                       static_cast<IDirect3DTexture9*>(again.Get())
+                               ->GetLevelDesc(0, &desc) == S_OK &&
+                       desc.Width == 4);
+    }
+    d->SetTexture(3, nullptr);
+    d->SetTexture(0, nullptr);
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    d->SetRenderState(D3DRS_ZENABLE, FALSE);
+    d->SetFVF(D3DFVF_XYZRHW);
+    texture(3);
+    states();
+    // A recorded block changes nothing until applied.
+    d->BeginStateBlock();
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+    d->SetTexture(0, names[0]);
+    // Neither applied nor captured into the state of the device meanwhile.
+    said.push_back(static_cast<DWORD>(whole->Apply()));
+    said.push_back(static_cast<DWORD>(whole->Capture()));
+    d->EndStateBlock(&recorded);
+    texture(0);
+    states();
+    if (recorded) {
+        recorded->Apply();
+    }
+    texture(0);
+    states();
+    whole->Apply();
+    texture(0);
+    texture(3);
+    states();
+    // The draw from memory unbinds the stream.
+    const float corners[3][4] = {{0, 0, 0, 1}, {1, 0, 0, 1}, {0, 1, 0, 1}};
+    d->SetFVF(D3DFVF_XYZRHW);
+    d->SetTexture(0, nullptr);
+    d->SetTexture(3, nullptr);
+    d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, corners, 16);
+    states();
+    d->SetStreamSource(0, nullptr, 0, 0);
+    // Surfaces the device does not bind are never given back.
+    ComPtr<IDirect3DSurface9> level, target;
+    if (SUCCEEDED(made[0]->GetSurfaceLevel(0, &level))) {
+        said.push_back(static_cast<DWORD>(d->SetRenderTarget(0, level.Get())));
+        said.push_back(static_cast<DWORD>(d->SetRenderTarget(0, nullptr)));
+        said.push_back(
+            static_cast<DWORD>(d->SetDepthStencilSurface(level.Get())));
+        d->GetRenderTarget(0, &target);
+        said.push_back(target && target != level ? 1 : 0);
+        states();
+    }
+    // The device given back is the one the application has.
+    ComPtr<IDirect3DDevice9> same;
+    d->QueryInterface(IID_PPV_ARGS(&same));
+    said.push_back(same.Get() == d ? 1 : 0);
+    return said;
+}
+
 // Callbacks of our device: presentations shown (first since creation or
 // Reset) and destruction.
 int presented_calls = 0;
@@ -2192,6 +2512,7 @@ FpuPoints fpu_points(IDirect3D9* factory, HWND window, HWND preserve_window) {
 
 int main(int argc, char** argv) {
     bool warp = false;
+    bool threaded = false;
     bool hardware = false;
     bool run_bench = false, run_motion = false, fxc = false;
     std::filesystem::path cache;
@@ -2199,7 +2520,10 @@ int main(int argc, char** argv) {
     std::filesystem::path dump;
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
-        if (a == "--warp") {
+        if (a == "--thread") {
+            // The same comparison, our calls on their own thread.
+            threaded = true;
+        } else if (a == "--warp") {
             warp = true;
         } else if (a == "--hardware") {
             hardware = true;
@@ -2316,6 +2640,7 @@ int main(int argc, char** argv) {
 
     dev::DirectOptions options;
     options.warp = warp;
+    options.render_thread = threaded;
     options.measure_methods = warp;
     options.programs = programs;
     options.log = trial_log;
@@ -2343,8 +2668,11 @@ int main(int argc, char** argv) {
         std::printf("D3D9On12 reference creation failed\n");
         return 1;
     }
+    // One caller at a time with our thread, as the game creates its device.
+    const DWORD ours_behavior =
+        threaded ? behavior & ~DWORD{D3DCREATE_MULTITHREADED} : behavior;
     const HRESULT created = ours->CreateDevice(
-        D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, w2, behavior, &p2, &device);
+        D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, w2, ours_behavior, &p2, &device);
     check(SUCCEEDED(created) && dev::is_direct_device(device.Get()),
           "our IDirect3D9 creates our device");
     if (FAILED(created) || !dev::is_direct_device(device.Get())) {
@@ -2403,7 +2731,9 @@ int main(int argc, char** argv) {
                 ++bad;
         }
     };
-    {
+    if (threaded) {
+        worker(2);
+    } else {
         std::jthread one(worker, 2), two(worker, 3);
     }
     check(bad == 0, "two callers on one multithreaded device");
@@ -2447,6 +2777,23 @@ int main(int argc, char** argv) {
                 .count()));
     dev::DirectStats stats;
     check(dev::direct_device_stats(device.Get(), stats), "statistics read");
+    check(threaded ? stats.front_writes >= 18 : stats.front_writes == 0,
+          "static buffers rewritten without waiting");
+    if (threaded) {
+        // What the panel asks at every frame: the same objects, at once.
+        ComPtr<IDirect3DSurface9> one, two;
+        ComPtr<IDirect3DSwapChain9> swap;
+        check(SUCCEEDED(
+                  device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &one)) &&
+                  SUCCEEDED(device->GetSwapChain(0, &swap)) &&
+                  SUCCEEDED(
+                      swap->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &two)) &&
+                  one == two &&
+                  device->GetBackBuffer(0, 1, D3DBACKBUFFER_TYPE_MONO, &two) ==
+                      D3DERR_INVALIDCALL &&
+                  device->GetSwapChain(1, &swap) == D3DERR_INVALIDCALL,
+              "back buffer and swap chain given without waiting");
+    }
     std::printf("our device: %llu draws, %llu skipped, %llu rejections "
                 "(%s), %llu pipelines, %llu shaders, %llu variants\n",
                 static_cast<unsigned long long>(stats.draws),
@@ -2458,6 +2805,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(stats.variants_loaded));
     check(stats.refusals == 0 && stats.skipped_draws == 0,
           "no rejections or skipped draws");
+    lock_ways(device.Get());
     check((warp ? stats.method_ticks && stats.method_calls
                 : !stats.method_ticks && !stats.method_calls) &&
               (!msaa || stats.msaa_standard),
@@ -2629,7 +2977,12 @@ int main(int argc, char** argv) {
         captured.clear();
         check(SUCCEEDED(device->Present(nullptr, nullptr, nullptr, nullptr)),
               "Present with capture");
-        check(frame_order.captured && frame_order.waits == 1,
+        if (threaded) { // the statistics wait for the rendering thread
+            dev::DirectStats rested;
+            dev::direct_device_stats(device.Get(), rested);
+        }
+        // With our thread the cap is on the application's side.
+        check((frame_order.captured || threaded) && frame_order.waits == 1,
               "capture completed before pacing");
         bool same = read && captured_width == kWidth &&
                     captured_height == kHeight &&
@@ -2648,8 +3001,8 @@ int main(int argc, char** argv) {
                           1.0F, 0);
             device->Present(nullptr, nullptr, nullptr, nullptr);
         }
-        check(frame_order.ordered && frame_order.overlays == 301 &&
-                  frame_order.waits == 301,
+        check((frame_order.ordered || threaded) &&
+                  frame_order.overlays == 301 && frame_order.waits == 301,
               "one overlay, one pacing call, one DXGI entry per frame");
         check(census_lines > lines_before,
               "d3d12-direct-census line after 256 presents");
@@ -2838,17 +3191,71 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(after.presents),
                     static_cast<unsigned long long>(after.presents_shown),
                     resets);
-        check(static_cast<std::uint64_t>(presented_calls) ==
-                  after.presents_shown,
+        // With our thread the last one may still be on its way.
+        const auto told = static_cast<std::uint64_t>(presented_calls);
+        check(told == after.presents_shown ||
+                  (threaded && told + 1 == after.presents_shown),
               "present callback once per displayed frame");
         check(after.presents_shown != after.presents ||
-                  presented_firsts == resets + 1,
+                  presented_firsts == resets + 1 ||
+                  (threaded && told + 1 == after.presents_shown &&
+                   presented_firsts == resets),
               "present callback gets one first frame per cycle");
         check(presented_firsts <= resets + 1 &&
                   (after.presents_shown == 0 || presented_firsts >= 1),
               "present callback first frame count within bounds");
     }
     {
+        // Same answers as Direct3D 9, twice: from scratch, then with state.
+        for (int turn = 0; turn < 2; ++turn) {
+            const auto theirs = state_answers(witness.Get());
+            const auto ours_said = state_answers(device.Get());
+            for (std::size_t i = 0; i < theirs.size() && i < ours_said.size();
+                 ++i) {
+                if (theirs[i] != ours_said[i]) {
+                    std::printf("answer %zu: reference 0x%lx, ours 0x%lx\n", i,
+                                theirs[i], ours_said[i]);
+                }
+            }
+            check(!theirs.empty() && theirs == ours_said,
+                  "state reads: the answers of the reference");
+        }
+        {
+            // A lock inside another one: the same version of the buffer.
+            ComPtr<IDirect3DVertexBuffer9> moving;
+            std::byte *first = nullptr, *second = nullptr;
+            bool nested = SUCCEEDED(device->CreateVertexBuffer(
+                256, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT,
+                &moving, nullptr));
+            for (int f = 0; nested && f < 3; ++f) {
+                nested =
+                    SUCCEEDED(moving->Lock(0, 64,
+                                           reinterpret_cast<void**>(&first),
+                                           D3DLOCK_DISCARD)) &&
+                    SUCCEEDED(moving->Lock(64, 64,
+                                           reinterpret_cast<void**>(&second),
+                                           D3DLOCK_NOOVERWRITE)) &&
+                    second == first + 64 && SUCCEEDED(moving->Unlock()) &&
+                    SUCCEEDED(moving->Unlock());
+            }
+            check(nested, "lock within a lock: same version of the buffer");
+        }
+        // Closed with a frame still queued by the application's thread: the
+        // texture it drew with is already given back.
+        for (int f = 0; f < 3; ++f) {
+            ComPtr<IDirect3DTexture9> last;
+            device->CreateTexture(8, 8, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+                                  &last, nullptr);
+            device->SetTexture(0, last.Get());
+            device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff102030U, 1.0F, 0);
+            device->SetTexture(0, nullptr);
+            // Never seen before: its declaration is made while closing.
+            device->SetFVF(
+                D3DFVF_XYZ | D3DFVF_NORMAL |
+                (static_cast<DWORD>(f + 1) << D3DFVF_TEXCOUNT_SHIFT));
+            last.Reset();
+            device->Present(nullptr, nullptr, nullptr, nullptr);
+        }
         const ULONG left = device.Detach()->Release();
         check(left == 0, "final Release of our device returns 0");
         check(destroyed_calls == 1,

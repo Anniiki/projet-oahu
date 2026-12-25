@@ -3,6 +3,8 @@
 
 #include "tdur/render/d3d12core/d3d12_core.hpp"
 
+#include "tdur/render/present_wait.hpp"
+
 #include <bcrypt.h>
 #include <d3d12sdklayers.h>
 
@@ -1122,7 +1124,8 @@ DirectSwapChain::create(CoreDevice& device, HWND window,
     desc.Format = options.format;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = kBufferCount;
+    chain->count_ = std::clamp(options.buffer_count, 2U, kMaxBuffers);
+    desc.BufferCount = chain->count_;
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
@@ -1164,7 +1167,7 @@ DirectSwapChain::~DirectSwapChain() {
 }
 
 CoreResult<void> DirectSwapChain::acquire() {
-    for (UINT i = 0; i < kBufferCount; ++i) {
+    for (UINT i = 0; i < count_; ++i) {
         const HRESULT hr = swap_->GetBuffer(i, IID_PPV_ARGS(&buffers_[i]));
         if (FAILED(hr)) {
             return std::unexpected(fail(hr, "IDXGISwapChain::GetBuffer"));
@@ -1183,7 +1186,11 @@ CoreResult<HRESULT> DirectSwapChain::present(std::uint32_t sync_interval) {
     // Full-frame path for DXGI capture. The direct device has no runtime
     // D3D9 presentation. Never present twice, including on an error.
     const DXGI_PRESENT_PARAMETERS full_frame{};
-    const HRESULT hr = swap_->Present1(sync_interval, flags, &full_frame);
+    HRESULT hr{};
+    {
+        const PresentWait wait;
+        hr = swap_->Present1(sync_interval, flags, &full_frame);
+    }
     if (FAILED(hr)) {
         return std::unexpected(fail(hr, "IDXGISwapChain1::Present1"));
     }
@@ -1195,7 +1202,7 @@ CoreResult<void> DirectSwapChain::resize(std::uint32_t width,
     for (auto& b : buffers_) {
         b.Reset();
     }
-    const HRESULT hr = swap_->ResizeBuffers(kBufferCount, width, height,
+    const HRESULT hr = swap_->ResizeBuffers(count_, width, height,
                                             DXGI_FORMAT_UNKNOWN, flags_);
     if (FAILED(hr)) {
         return std::unexpected(fail(hr, "IDXGISwapChain::ResizeBuffers"));

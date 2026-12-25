@@ -180,6 +180,15 @@ std::uint64_t BlockPool::page_size(std::uint32_t size_class) const {
                : bytes;
 }
 
+std::size_t BlockPool::max_page_slots() const {
+    // The smallest page: a shared one, or the first block with its own.
+    std::uint64_t smallest = config_.page_bytes;
+    for (std::uint32_t c = 0; class_bytes(c) < smallest; ++c) {
+        smallest = std::min(smallest, page_size(c));
+    }
+    return static_cast<std::size_t>(config_.budget / smallest + 1);
+}
+
 std::uint64_t BlockPool::page_bytes_of(std::uint32_t page) const {
     return page < pages_.size() ? page_size(pages_[page].size_class) : 0;
 }

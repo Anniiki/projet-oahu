@@ -1,6 +1,6 @@
 # Projet Oʻahu | Guide du joueur
 
-Jouez à la manette avec votre exemplaire PC de Test Drive Unlimited. Le lanceur prépare une copie séparée pour la préversion. Nous avons vérifié la préparation, le jeu et la désinstallation séparément, avec des outils d’essai, pas encore depuis les boutons du lanceur.
+Jouez à la manette avec votre exemplaire PC de Test Drive Unlimited. Le lanceur prépare une copie séparée pour la préversion. Nous avons vérifié la préparation, le jeu et la désinstallation séparément, avec des outils d’essai, pas encore d’une traite depuis les boutons du lanceur.
 
 ## Ce qu’il vous faut
 
@@ -39,11 +39,13 @@ Dans **Graphismes** > **Plafond d’images**, choisissez la fréquence de votre 
 
 En jeu, appuyez sur **F9** pour afficher, changer ou cacher le panneau de performances. Il montre les images par seconde, le temps de chaque image, la mémoire vidéo par usage et ce qui limite la vitesse. **Maj+F9** enregistre un rapport sur votre PC. Rien n’est envoyé.
 
+**Graphismes** > **Filtrage des textures** garde les routes nettes au loin : 16x au départ, 8x, 4x ou celui du jeu.
+
 ### Essais
 
 Les deux sont éteints au départ, et vous pouvez les éteindre de nouveau à tout moment.
 
-- **Graphismes** > **Rendu D3D12 direct (essai)** affiche le jeu avec notre propre code. Le premier lancement le prépare à partir de votre copie du jeu, pendant environ une minute et demie. En cas d’échec, le jeu démarre avec le rendu habituel.
+- **Graphismes** > **Rendu D3D12 direct (essai)** affiche le jeu avec notre propre code, sur un second fil du processeur. Le premier lancement le prépare à partir de votre copie du jeu, pendant environ une minute et demie. En cas d’échec, le jeu démarre avec le rendu habituel.
 - **Jouabilité** > **Version 64 bits (essai)** ouvre le jeu que nous reconstruisons : conduite libre sur une copie de votre profil, sans rien enregistrer.
 
 ## 3. Utiliser une manette
@@ -54,7 +56,19 @@ Dans le lanceur, essayez ces boutons sur une manette Xbox. Appuyez sur **A** pou
 
 La préversion tente de masquer le pointeur quand vous jouez à la manette. Pour le retrouver, déplacez la souris de quelques pixels.
 
-À la connexion, essayez **Start** ou **A** pour passer à une seconde manette. Ce changement reste à vérifier dans le jeu. Cette préversion ne prend pas en charge les volants ni le retour de force.
+À la connexion, essayez **Start** ou **A** pour passer à une seconde manette. Ce changement reste à vérifier dans le jeu.
+
+### Utiliser un volant
+
+Aucun volant réel n’a encore été essayé : dites-nous ce que donne le vôtre.
+
+1. Installez le pilote de votre volant. Branchez-le au PC et au secteur, et mettez-le en **mode PC** s’il a un sélecteur.
+2. Gardez le volant droit et les pieds hors des pédales. Dans le lanceur, ouvrez **Volant** et choisissez **Régler mon volant**.
+3. Suivez chaque étape. **Passer** saute une commande que vous n’avez pas. Passer la première vitesse saute tout le levier en H.
+4. Bougez chaque commande et regardez les barres de la page.
+5. Laissez le retour de force à 30 % pour votre première conduite, et gardez les mains hors de la jante quand la voiture apparaît sur la route.
+
+Avec un levier en H, vous passez les vitesses vous-même, avec l’embrayage si vous l’avez réglé. Les palettes sont alors éteintes. S’arrêter sans débrayer cale le moteur. Votre profil n’est pas modifié et la manette marche toujours. **Commandes** > **Volant** éteint le volant.
 
 ## 4. Mettre à jour ou refaire la copie
 
@@ -83,6 +97,8 @@ Garder votre progression ne la transfère pas vers le jeu d’origine. Une petit
 Si le jeu s’arrête brusquement, des fichiers de diagnostic peuvent se trouver sur votre PC. Ils ne sont pas envoyés automatiquement.
 
 Dans **Préférences**, choisissez **Ouvrir le dossier des journaux** pour consulter les journaux du lanceur. Pour une partie, ouvrez `joueur\sessions` dans le dossier installé. Repérez l’heure de la partie ou suivez le chemin indiqué dans le message de dernière session, s’il apparaît.
+
+Dans le lanceur, choisissez **Préférences** > **Créer un rapport de test**. Lisez le fichier, puis joignez-le à votre signalement.
 
 Décrivez le problème. Ajoutez le message de dernière session si vous l’avez, votre version de Windows et votre modèle de manette. Retirez les noms et chemins personnels. Gardez les fichiers de plantage pour vous. Ils peuvent contenir des informations privées.
 

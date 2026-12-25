@@ -397,14 +397,16 @@ struct SwapChainOptions {
     std::uint32_t height = 0;
     DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM; // X8R8G8B8 of D3D9
     std::uint32_t max_latency = 1;
+    std::uint32_t buffer_count = 3; // 2 to DirectSwapChain::kMaxBuffers
     bool allow_tearing = true;
 };
 
 // Flip model swap chain of the application window on the core queue, no
-// intermediate window nor copy: three buffers, frame latency waitable object.
+// intermediate window nor copy: three buffers by default, frame latency
+// waitable object.
 class DirectSwapChain {
   public:
-    static constexpr std::uint32_t kBufferCount = 3;
+    static constexpr std::uint32_t kMaxBuffers = 6;
 
     [[nodiscard]] static CoreResult<std::unique_ptr<DirectSwapChain>>
     create(CoreDevice& device, HWND window, const SwapChainOptions& options);
@@ -423,6 +425,7 @@ class DirectSwapChain {
     [[nodiscard]] ID3D12Resource* buffer(std::uint32_t index) const {
         return buffers_[index].Get();
     }
+    [[nodiscard]] std::uint32_t buffer_count() const { return count_; }
     [[nodiscard]] std::uint32_t current_index() const;
     [[nodiscard]] IDXGISwapChain3* object() const { return swap_.Get(); }
     [[nodiscard]] HANDLE latency_object() const { return latency_; }
@@ -433,7 +436,8 @@ class DirectSwapChain {
     [[nodiscard]] CoreResult<void> acquire();
 
     ComPtr<IDXGISwapChain3> swap_;
-    std::array<ComPtr<ID3D12Resource>, kBufferCount> buffers_;
+    std::array<ComPtr<ID3D12Resource>, kMaxBuffers> buffers_;
+    std::uint32_t count_ = 3;
     HANDLE latency_ = nullptr;
     UINT flags_ = 0;
     bool tearing_ = false;

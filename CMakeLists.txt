@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(TDURecompilation VERSION 0.1.1 LANGUAGES C CXX)
+project(TDURecompilation VERSION 0.1.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -146,6 +146,18 @@ if(TDUR_BUILD_SDL_GAMEPADS)
     target_link_libraries(tdur_drive_commands PUBLIC tdur_controller_bindings)
     tdur_compile_options(tdur_drive_commands)
 endif()
+
+# Steering wheel, pedals and shifter: setup, commands, learning.
+add_library(tdur_wheel_map STATIC src/input/wheel_map.cpp
+    src/input/wheel_assistant.cpp)
+target_include_directories(tdur_wheel_map PUBLIC include)
+tdur_compile_options(tdur_wheel_map)
+# DirectInput 8: its GUIDs only; the caller gives DirectInput8Create.
+add_library(tdur_wheel_devices STATIC src/input/wheel_devices.cpp)
+target_link_libraries(tdur_wheel_devices PUBLIC tdur_wheel_map dxguid)
+target_compile_definitions(tdur_wheel_devices PUBLIC
+    WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+tdur_compile_options(tdur_wheel_devices)
 
 add_library(tdur_xtea_words STATIC src/crypto/xtea_words.cpp)
 target_include_directories(tdur_xtea_words PUBLIC include)
@@ -632,6 +644,7 @@ endif()
 # census, state blocks).
 if(WIN32)
     add_library(tdur_d3d9dev STATIC
+        src/render/d3d9dev/call_queue.cpp
         src/render/d3d9dev/d3d9_state.cpp
         src/render/d3d9dev/d3d9_scene.cpp
         src/render/d3d9dev/d3d9_device.cpp)
@@ -871,6 +884,21 @@ if(BUILD_TESTING)
         add_test(NAME drive_commands_bindings COMMAND drive_commands_test)
         set_tests_properties(drive_commands_bindings PROPERTIES TIMEOUT 20)
     endif()
+
+    add_executable(wheel_map_test tests/wheel_map_test.cpp)
+    target_link_libraries(wheel_map_test PRIVATE tdur_wheel_map)
+    tdur_compile_options(wheel_map_test)
+    add_test(NAME wheel_map_setup COMMAND wheel_map_test)
+    add_executable(wheel_assistant_test tests/wheel_assistant_test.cpp)
+    target_link_libraries(wheel_assistant_test PRIVATE tdur_wheel_map)
+    tdur_compile_options(wheel_assistant_test)
+    add_test(NAME wheel_assistant_steps COMMAND wheel_assistant_test)
+    add_executable(wheel_devices_test tests/wheel_devices_test.cpp)
+    target_link_libraries(wheel_devices_test PRIVATE tdur_wheel_devices
+        dinput8)
+    tdur_compile_options(wheel_devices_test)
+    add_test(NAME wheel_devices_reading COMMAND wheel_devices_test)
+    set_tests_properties(wheel_devices_reading PROPERTIES TIMEOUT 60)
 
     add_executable(bank_archive_test tests/bank_archive_test.cpp)
     target_link_libraries(bank_archive_test PRIVATE tdur_assets)
@@ -1597,6 +1625,10 @@ if(BUILD_TESTING)
         target_link_libraries(d3d9dev_logic_test PRIVATE tdur_d3d9dev)
         tdur_compile_options(d3d9dev_logic_test)
         add_test(NAME d3d9_dev_logic COMMAND d3d9dev_logic_test)
+        add_executable(call_queue_test tests/call_queue_test.cpp)
+        target_link_libraries(call_queue_test PRIVATE tdur_d3d9dev)
+        tdur_compile_options(call_queue_test)
+        add_test(NAME d3d9_dev_call_queue COMMAND call_queue_test)
         set_tests_properties(d3d9_dev_logic PROPERTIES TIMEOUT 60)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/d3d9dev_gpu_test.cpp")
             add_executable(d3d9dev_gpu_test tests/d3d9dev_gpu_test.cpp)
@@ -1608,8 +1640,9 @@ if(BUILD_TESTING)
             endif()
             tdur_compile_options(d3d9dev_gpu_test)
             add_test(NAME d3d9_dev_warp COMMAND d3d9dev_gpu_test --warp)
-            set_tests_properties(d3d9_dev_warp PROPERTIES TIMEOUT 300
-                RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+            add_test(NAME d3d9_dev_warp_thread COMMAND d3d9dev_gpu_test --warp --thread)
+            set_tests_properties(d3d9_dev_warp d3d9_dev_warp_thread PROPERTIES
+                TIMEOUT 300 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
         endif()
     endif()
 

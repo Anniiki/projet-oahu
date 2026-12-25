@@ -68,6 +68,14 @@ FrameFigures figures(const FrameWindow& window,
     return result;
 }
 
+double working_share(double busy, std::uint64_t cycles,
+                     std::uint64_t waited) noexcept {
+    if (cycles > 0 && waited > 0)
+        busy *= 1 - static_cast<double>(std::min(waited, cycles)) /
+                        static_cast<double>(cycles);
+    return std::clamp(busy, 0.0, 1.0);
+}
+
 Limit limit_of(const FrameFigures& frames, const Machine& machine) noexcept {
     if (!frames.valid)
         return Limit::unknown;
@@ -715,6 +723,53 @@ std::string report(const Content& content) {
             line("  " + narrow(std::u32string(use_styles[i].english)) +
                      " (estimated)",
                  figure(true, "%.0f MB", (*m.uses)[i] * 1024));
+    return out;
+}
+
+std::string minute_line(const FrameFigures& frames, const Machine& machine,
+                        const Verdict& verdict, std::string_view place) {
+    std::string out;
+    const auto add = [&out](const char* name, const char* format,
+                            double value) {
+        std::array<char, 48> text{};
+        if (std::snprintf(text.data(), text.size(), format, value) > 0)
+            out +=
+                std::string(out.empty() ? "" : " ") + name + "=" + text.data();
+    };
+    if (frames.valid) {
+        add("fps", "%.1f", frames.fps);
+        add("low1", "%.1f", frames.low_1);
+        add("low01", "%.1f", frames.low_01);
+        add("longest_ms", "%.1f", frames.longest_ms);
+    }
+    const auto maybe = [&](const char* name, const char* format,
+                           const std::optional<double>& value,
+                           double factor = 1) {
+        if (value)
+            add(name, format, *value * factor);
+    };
+    maybe("thread_pct", "%.0f", machine.busiest_thread, 100);
+    maybe("cpu_pct", "%.0f", machine.cpu, 100);
+    maybe("gpu_pct", "%.0f", machine.gpu, 100);
+    maybe("vram_mb", "%.0f", machine.vram_gb, 1024);
+    maybe("budget_mb", "%.0f", machine.vram_budget_gb, 1024);
+    maybe("ram_mb", "%.0f", machine.ram_gb, 1024);
+    maybe("cap", "%.0f", machine.cap_fps);
+    // What held the frames back most of this minute.
+    static constexpr std::array<const char*,
+                                static_cast<std::size_t>(Limit::count)>
+        names{"unknown", "vram", "cap", "gpu", "cpu", "thread", "wait"};
+    std::size_t most = 0;
+    for (std::size_t i = 1; i < names.size(); ++i)
+        if (verdict.share(static_cast<Limit>(i)) >
+            verdict.share(static_cast<Limit>(most)))
+            most = i;
+    if (verdict.seconds() > 0) {
+        out += std::string(out.empty() ? "" : " ") + "limit=" + names[most];
+        add("limit_pct", "%.0f", 100 * verdict.share(static_cast<Limit>(most)));
+    }
+    if (!place.empty())
+        out += (out.empty() ? "" : " ") + std::string(place);
     return out;
 }
 

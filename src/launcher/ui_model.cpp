@@ -17,6 +17,41 @@ constexpr Text kAfterGame{"Mises à jour après la partie",
                           "Updates after the game"};
 constexpr Text kOpenLogs{"Ouvrir le dossier des journaux",
                          "Open the logs folder"};
+constexpr Text kNoGames{
+    "Vos parties apparaîtront ici, chacune avec son journal.",
+    "Your games will show up here, each one with its log."};
+constexpr Text kNoWheel{
+    "Aucun volant trouvé. Branchez-le au PC et au secteur, en mode PC s'il a "
+    "un sélecteur : il apparaîtra ici.",
+    "No wheel found. Plug it into the PC and the mains, in PC mode if it has a "
+    "switch: it will appear here."};
+constexpr Text kWheelStart{"Régler mon volant", "Set up my wheel"};
+constexpr Text kWheelAgain{"Refaire le réglage", "Redo the setup"};
+constexpr Text kWheelForget{"Oublier ce réglage", "Forget this setup"};
+struct WheelForce {
+    unsigned percent;
+    Text label;
+};
+constexpr WheelForce kWheelForces[] = {
+    {0, {"Retour de force : désactivé", "Force feedback: off"}},
+    {15, {"Retour de force : 15 %", "Force feedback: 15%"}},
+    {30, {"Retour de force : 30 %", "Force feedback: 30%"}},
+    {45, {"Retour de force : 45 %", "Force feedback: 45%"}},
+    {60, {"Retour de force : 60 %", "Force feedback: 60%"}},
+    {80, {"Retour de force : 80 %", "Force feedback: 80%"}},
+    {100, {"Retour de force : 100 %", "Force feedback: 100%"}},
+};
+constexpr Text kWheelSkip{"Passer", "Skip"};
+constexpr Text kWheelBack{"Étape précédente", "Previous step"};
+constexpr Text kWheelStop{"Annuler le réglage", "Cancel the setup"};
+constexpr Text kLogBack{"Retour à la liste", "Back to the list"};
+constexpr Text kLogAll{"Journal : tout", "Log: everything"};
+constexpr Text kLogTrouble{"Journal : problèmes", "Log: trouble only"};
+constexpr Text kLogShare{"Fichier à partager", "File to share"};
+constexpr Text kLogFolder{"Ouvrir le dossier", "Open the folder"};
+constexpr std::size_t kLogRow = 4; // the log, after its four buttons
+constexpr std::size_t kLogStep = 3;
+constexpr Text kTestReport{"Créer un rapport de test", "Create a test report"};
 constexpr Text kNews{"Nouveautés de la version", "What is new in this version"};
 constexpr Text kAbout{
     "Projet Oʻahu : reconstruction indépendante de Test Drive Unlimited. Votre "
@@ -63,6 +98,8 @@ std::optional<Section> section_of(Page page) {
     case Page::preferences:
         return Section::preferences;
     case Page::home:
+    case Page::wheel:
+    case Page::games:
     case Page::news:
     case Page::about:
     case Page::uninstall:
@@ -82,6 +119,8 @@ std::size_t page_index(Page page) {
 void go_to_page(UiState& state, std::size_t index) {
     state.page = kPages[index % std::size(kPages)];
     state.focus = 0;
+    state.game_open = false;
+    state.wheel_running = false; // its page closes the assistant
 }
 
 Effect change_option(UiState& state, const OptionSpec& option, int direction,
@@ -143,6 +182,57 @@ Effect activate_row(UiState& state, const Row& row, OptionValues& values,
         return change_option(state, *row.option, 1, true, values, capabilities);
     case RowKind::open_logs:
         return {EffectKind::open_logs, {}, {}};
+    case RowKind::game:
+        state.game = state.focus;
+        state.game_open = true;
+        state.trouble_only = false;
+        state.log_shared = {};
+        state.focus = kLogRow;
+        return {EffectKind::open_game, {}, {}};
+    case RowKind::log_back:
+        state.game_open = false;
+        state.focus = state.game;
+        return {};
+    case RowKind::log_filter:
+        state.trouble_only = !state.trouble_only;
+        return {EffectKind::filter_log, {}, {}};
+    case RowKind::log_share:
+        return {EffectKind::share_game, {}, {}};
+    case RowKind::log_folder:
+        return {EffectKind::open_game_folder, {}, {}};
+    case RowKind::wheel_start:
+        if (!row.enabled)
+            return {};
+        return {EffectKind::start_wheel, {}, {}};
+    case RowKind::wheel_forget:
+        if (!row.enabled)
+            return {};
+        state.focus = 0;
+        return {EffectKind::forget_wheel, {}, {}};
+    case RowKind::wheel_force: {
+        if (!row.enabled)
+            return {};
+        // Up by a step, then off again after the whole strength.
+        unsigned next = 0;
+        for (const auto& one : kWheelForces)
+            if (next == 0 && one.percent > state.wheel_force)
+                next = one.percent;
+        state.wheel_force = next;
+        return {EffectKind::force_wheel, {}, {}};
+    }
+    case RowKind::wheel_skip:
+        if (!row.enabled)
+            return {};
+        return {EffectKind::skip_wheel, {}, {}};
+    case RowKind::wheel_back:
+        if (!row.enabled)
+            return {};
+        return {EffectKind::back_wheel, {}, {}};
+    case RowKind::wheel_stop:
+        state.focus = 0;
+        return {EffectKind::stop_wheel, {}, {}};
+    case RowKind::test_report:
+        return {EffectKind::make_test_report, {}, {}};
     case RowKind::game_folder:
         // Never while a game runs from it.
         if (!state.game_running)
@@ -211,6 +301,10 @@ Text page_title(Page page) {
         return {"Jouabilité", "Gameplay"};
     case Page::controls:
         return {"Commandes", "Controls"};
+    case Page::wheel:
+        return {"Volant", "Wheel"};
+    case Page::games:
+        return {"Mes parties", "My games"};
     case Page::preferences:
         return {"Préférences", "Preferences"};
     case Page::news:
@@ -254,6 +348,49 @@ std::vector<Row> rows_of(const UiState& state) {
                         !busy && !state.game_running});
         return rows;
     }
+    case Page::games:
+        if (state.game_open) {
+            rows.push_back({RowKind::log_back, nullptr, kLogBack});
+            rows.push_back({RowKind::log_filter, nullptr,
+                            state.trouble_only ? kLogTrouble : kLogAll});
+            rows.push_back(
+                {RowKind::log_share, nullptr,
+                 state.log_shared.fr.empty() ? kLogShare : state.log_shared});
+            rows.push_back({RowKind::log_folder, nullptr, kLogFolder});
+            rows.push_back({RowKind::log_text, nullptr, {}});
+            return rows;
+        }
+        for (const auto& game : state.games)
+            rows.push_back({RowKind::game, nullptr, {game.fr, game.en}});
+        if (rows.empty())
+            rows.push_back({RowKind::text, nullptr, kNoGames});
+        return rows;
+    case Page::wheel:
+        if (state.wheel_running) {
+            rows.push_back({RowKind::wheel_skip, nullptr, kWheelSkip,
+                            state.wheel_can_skip});
+            rows.push_back({RowKind::wheel_back, nullptr, kWheelBack,
+                            state.wheel_can_back});
+            rows.push_back({RowKind::wheel_stop, nullptr, kWheelStop});
+            return rows;
+        }
+        if (state.wheel_devices.empty())
+            rows.push_back({RowKind::text, nullptr, kNoWheel});
+        else
+            rows.push_back({RowKind::wheel_start, nullptr,
+                            state.wheel_ready ? kWheelAgain : kWheelStart,
+                            !state.game_running});
+        if (state.wheel_ready) {
+            const auto* shown = &kWheelForces[0];
+            for (const auto& one : kWheelForces)
+                if (state.wheel_force >= one.percent)
+                    shown = &one;
+            rows.push_back({RowKind::wheel_force, nullptr, shown->label,
+                            !state.game_running});
+            rows.push_back({RowKind::wheel_forget, nullptr, kWheelForget,
+                            !state.game_running});
+        }
+        return rows;
     case Page::news:
         rows.push_back({RowKind::text, nullptr, kNews});
         return rows;
@@ -304,14 +441,79 @@ std::vector<Row> rows_of(const UiState& state) {
         if (section && option.section == *section)
             rows.push_back({RowKind::option, &option, option.label});
     }
-    if (state.page == Page::preferences)
+    if (state.page == Page::preferences) {
         rows.push_back({RowKind::open_logs, nullptr, kOpenLogs});
+        rows.push_back(
+            {RowKind::test_report, nullptr,
+             state.test_report.fr.empty() ? kTestReport : state.test_report});
+    }
     // The game folder, where its languages are read.
     if (state.page == Page::gameplay && !state.game_folder.fr.empty())
         rows.push_back({RowKind::game_folder, nullptr, state.game_folder,
                         !state.game_running});
     return rows;
 }
+
+namespace {
+
+// An open game: its four buttons side by side, the log below. Left and right
+// move along the buttons, up and down scroll the log.
+Effect handle_log_input(UiState& state, Input input, OptionValues& values,
+                        const Capabilities& capabilities) {
+    const std::size_t most = state.log_lines > state.log_visible
+                                 ? state.log_lines - state.log_visible
+                                 : 0;
+    const auto screen = std::max<std::size_t>(state.log_visible, 2) - 1;
+    state.focus = std::min(state.focus, kLogRow);
+    state.log_top = std::min(state.log_top, most);
+    const auto up = [&](std::size_t lines) {
+        state.log_top -= std::min(lines, state.log_top);
+    };
+    switch (input) {
+    case Input::up:
+        if (state.focus == kLogRow && state.log_top == 0)
+            state.focus = 0;
+        else if (state.focus == kLogRow)
+            up(kLogStep);
+        return {};
+    case Input::down:
+        if (state.focus == kLogRow)
+            state.log_top = std::min(most, state.log_top + kLogStep);
+        state.focus = kLogRow;
+        return {};
+    case Input::scroll_up:
+        up(screen);
+        state.focus = kLogRow;
+        return {};
+    case Input::scroll_down:
+        state.log_top = std::min(most, state.log_top + screen);
+        state.focus = kLogRow;
+        return {};
+    case Input::left:
+        if (state.focus == 0)
+            state.rail_focus = true;
+        else
+            state.focus = state.focus == kLogRow ? 0 : state.focus - 1;
+        return {};
+    case Input::right:
+        if (state.focus + 1 < kLogRow)
+            ++state.focus;
+        else if (state.focus == kLogRow)
+            state.focus = 0;
+        return {};
+    case Input::activate:
+        return activate_row(state, rows_of(state)[state.focus], values,
+                            capabilities);
+    case Input::back:
+        state.game_open = false;
+        state.focus = state.game;
+        return {};
+    default:
+        return {};
+    }
+}
+
+} // namespace
 
 Effect handle_input(UiState& state, Input input, OptionValues& values,
                     const Capabilities& capabilities) {
@@ -355,10 +557,24 @@ Effect handle_input(UiState& state, Input input, OptionValues& values,
             return {};
         }
     }
+    if (state.page == Page::games && state.game_open)
+        return handle_log_input(state, input, values, capabilities);
     const auto rows = rows_of(state);
     if (rows.empty()) {
         state.rail_focus = true;
         return {};
+    }
+    // The three buttons of this page are side by side.
+    if (state.page == Page::wheel &&
+        (state.wheel_running || state.wheel_ready)) {
+        if (state.wheel_running && input == Input::back) {
+            state.focus = 0;
+            return {EffectKind::stop_wheel, {}, {}};
+        }
+        if (input == Input::left && state.focus > 0)
+            input = Input::up;
+        else if (input == Input::right)
+            input = Input::down;
     }
     state.focus = std::min(state.focus, rows.size() - 1);
     const Row& row = rows[state.focus];

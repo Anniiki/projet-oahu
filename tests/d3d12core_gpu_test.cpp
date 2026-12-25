@@ -857,7 +857,7 @@ void swap_chain(core::CoreDevice& device, const core::RootSignature&) {
             need(core::CommandRing::create(device.device(), 3), "commands");
         D3D12_DESCRIPTOR_HEAP_DESC heap_desc{};
         heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        heap_desc.NumDescriptors = core::DirectSwapChain::kBufferCount;
+        heap_desc.NumDescriptors = chain->buffer_count();
         ComPtr<ID3D12DescriptorHeap> heap;
         need_hr(device.device()->CreateDescriptorHeap(&heap_desc,
                                                       IID_PPV_ARGS(&heap)),

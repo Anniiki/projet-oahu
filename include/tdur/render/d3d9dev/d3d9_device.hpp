@@ -100,6 +100,15 @@ struct DirectOptions {
     // called from that thread too, at the same time as from the owner's.
     bool warm_pipelines = false;
     std::uint32_t max_frame_latency = 2;
+    std::uint32_t swap_buffers = 3;
+    // Trials: the times of every frame in the journal.
+    bool trace_frames = false;
+    // New policy, off by default: the calls of the application are
+    // queued and run on a thread of their own, at most one frame behind.
+    // `overlay`, `pace` and `presented` stay on the application's thread;
+    // `programs`, `capture_*` and `log` are then called from the rendering
+    // thread too. Ignored with D3DCREATE_MULTITHREADED.
+    bool render_thread = false;
     // Called on the rendering thread: device created or refused, first
     // refusal of each name, swap chain failures. Must not reenter D3D9.
     RefusalLog log = nullptr;
@@ -173,7 +182,9 @@ struct DirectStats {
     std::uint64_t raw_bytes = 0;       // converted output
     std::uint64_t raw_readbacks = 0;   // GPU transfers on cache misses
     std::uint64_t msaa_standard = 0;
-    std::uint64_t state_blocks = 0;  // state blocks recorded
+    std::uint64_t front_writes = 0; // static buffers written without waiting
+    std::uint64_t thread_waits = 0; // for the rendering thread to be at rest
+    std::uint64_t state_blocks = 0; // state blocks recorded
     std::string first_refusal;
 };
 

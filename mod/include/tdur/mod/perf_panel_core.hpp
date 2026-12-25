@@ -65,6 +65,11 @@ struct Machine {
     bool vrr_possible{}; // presentation allows it; Windows never says "on"
 };
 
+// Load of a thread, 0 to 1, without the part of its `cycles` that it spent
+// waiting in the presentation.
+[[nodiscard]] double working_share(double busy, std::uint64_t cycles,
+                                   std::uint64_t waited) noexcept;
+
 // `thread` and `wait` are the game's own fault, not the hardware's: one core
 // full while the others rest, or nothing full at all.
 enum class Limit { unknown, vram, cap, gpu, cpu, thread, wait, count };
@@ -137,5 +142,11 @@ void draw(const Content& content, View view, double scale, const Fonts& fonts,
 
 // The report written by the player's key: plain text, no path, no name.
 [[nodiscard]] std::string report(const Content& content);
+// One minute of play on one line of the journal, `key=value` fields;
+// what is not measured is left out. `frames` covers the last minute.
+[[nodiscard]] std::string minute_line(const FrameFigures& frames,
+                                      const Machine& machine,
+                                      const Verdict& verdict,
+                                      std::string_view place);
 
 } // namespace tdur::mod::perf_panel

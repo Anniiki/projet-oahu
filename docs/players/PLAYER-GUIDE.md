@@ -39,11 +39,13 @@ In **Graphics** > **Frame cap**, choose your screen's rate, **VRR display: just 
 
 In game, press **F9** to show, change or hide the performance panel. It shows the frame rate, the time of each frame, the video memory by use and what limits the speed. **Shift+F9** saves a text report on your PC. Nothing is sent.
 
+**Graphics** > **Texture filtering** keeps roads sharp in the distance: 16x by default, 8x, 4x or the game’s own.
+
 ### Trials
 
 Both are off by default, and you can turn them off again at any time.
 
-- **Graphics** > **Direct D3D12 rendering (trial)** draws the game with our own code. The first start prepares it from your copy of the game, for about a minute and a half. If that fails, the game starts with the usual rendering.
+- **Graphics** > **Direct D3D12 rendering (trial)** draws the game with our own code, on a second processor thread. The first start prepares it from your copy of the game, for about a minute and a half. If that fails, the game starts with the usual rendering.
 - **Gameplay** > **64-bit version (trial)** opens the game we are rebuilding: free drive on a copy of your profile, with nothing saved.
 
 ## 3. Use a controller
@@ -54,7 +56,19 @@ In the launcher, try these buttons on an Xbox controller. Press **A** to select,
 
 The preview tries to hide the pointer during controller use. If you need it again, move the mouse a few pixels.
 
-At login, try pressing **Start** or **A** to switch to a second controller. We still need to verify this in the game. This preview does not support steering wheels or force feedback.
+At login, try pressing **Start** or **A** to switch to a second controller. We still need to verify this in the game.
+
+### Use a steering wheel
+
+No real wheel has been tried yet, so please tell us what happens with yours.
+
+1. Install the driver of your wheel. Plug the wheel into the PC and the mains, and set it to **PC mode** if it has a switch.
+2. Keep the wheel straight and your feet off the pedals. In the launcher, open **Wheel** and choose **Set up my wheel**.
+3. Follow each step. **Skip** passes a control you do not have. Skipping first gear skips the whole H-pattern shifter.
+4. Move each control and check the bars of the page.
+5. Leave force feedback at 30% for your first drive, and keep your hands off the rim when the car appears on the road.
+
+With an H-pattern shifter, you change gears yourself, with the clutch if you set one up. Paddles are then off. Stopping without the clutch stalls the engine. Your saved profile is not changed, and the controller keeps working. **Controls** > **Wheel** turns the wheel off.
 
 ## 4. Update or rebuild the copy
 
@@ -83,6 +97,8 @@ Keeping progress does not move it to your regular game. A small uninstaller copy
 If the game stops unexpectedly, diagnostic files may be available on your PC. They are not sent automatically.
 
 To find launcher logs, open **Preferences** and choose **Open the logs folder**. To find a game session, look in `joueur\sessions` under the installed ProjetOahu folder. Match the time or use the folder named in the last session message, if shown.
+
+In the launcher, choose **Preferences** > **Create a test report**. Read the file, then attach it to your report.
 
 Describe the problem. Include the last session message if available, your Windows version and controller model. Remove names and personal paths. Keep crash files private. They can contain personal information.
 

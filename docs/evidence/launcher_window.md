@@ -6,7 +6,9 @@ and the signed update workflow. These are new components of the project.
 Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
 `src/launcher/options.cpp`, `src/launcher/ui_model.cpp`,
 `src/launcher/ui_window.cpp`, `src/launcher/ui_art.cpp`,
-`src/launcher/play_history.cpp`, `src/launcher/launcher_main.cpp`.
+`src/launcher/play_history.cpp`, `src/launcher/game_log.cpp`,
+`src/launcher/test_report.cpp`, `src/launcher/wheel_page.cpp`,
+`src/launcher/launcher_main.cpp`.
 
 ## Window
 
@@ -17,7 +19,8 @@ Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
   Enter selects, B or Escape goes back, LB/RB or Tab change page, Start
   plays, the D-pad or the left stick move the focus (with repeat). These
   bindings cover the launcher pages. Windows folder dialogs use their own controls.
-- Pages: Home, Graphics, Gameplay, Controls, Preferences, What's new, About.
+- Pages: Home, Graphics, Gameplay, Controls, Wheel, My games, Preferences,
+  What's new, About.
   The option that has the focus shows its explanation in a side panel, so
   that it reads with a controller, without hovering. With the mouse, a click
   on an option selects it and shows its explanation, the arrows beside the
@@ -41,6 +44,19 @@ Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
   ends, if it lasts a minute or more. The car is the last one the mod
   published while driving. A file that cannot be read again is left alone
   and nothing is recorded until it is set aside.
+- My games lists the sessions kept in `joueur\sessions` (thirty), the last one
+  first, with how each ended: normally, crashed, froze, did not start,
+  stopped unexpectedly, or interrupted without a record. Opening one shows
+  its log, time since the start first, the trouble in another colour, and
+  can keep the trouble alone. Trouble is read from the event's name, by whole
+  words; the refusals and steps that every normal game writes are not
+  counted, and stay in the whole log.
+- Two files are written only when asked, in `etat\rapports`, and never sent:
+  the log of one game, and the test report (version, computer, options, last
+  sessions, Shift+F9 measures, the wheel's setup, trouble, minutes and wheel
+  lines of the last game). Both leave out
+  folders, file names, the user's and the computer's names: a log line is cut
+  at the first word that holds a folder, and only `[file]` remains of a path.
 - One window per installation; the first size never exceeds the work area
   of the screen.
 - The launcher follows the first supported language in the Windows

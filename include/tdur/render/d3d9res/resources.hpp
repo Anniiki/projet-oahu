@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -103,6 +105,11 @@ struct ResourcePolicy {
     // later locks no longer wait for the GPU (nothing on the GPU writes a
     // D3D9 buffer). Bytes of these copies at most; 0: none.
     std::uint64_t kept_buffer_bytes = 0;
+    // Host with a rendering thread: a static buffer of at most `front_buffer`
+    // bytes written again and again keeps a second copy, of the application's
+    // thread. Bytes of these copies at most; 0: none.
+    std::uint64_t front_copy_bytes = 0;
+    std::uint32_t front_buffer = 1U << 20;
 };
 
 enum class TextureKind : std::uint8_t { surface, texture, cube, volume };
@@ -155,6 +162,9 @@ struct ResourceStats {
     std::uint64_t readback_wait_us = 0;
     std::uint64_t buffers_kept = 0;      // copies of kept_buffer_bytes
     std::uint64_t buffer_bytes_kept = 0; // now
+    std::uint64_t front_copies = 0;      // of front_copy_bytes, ever made
+    std::uint64_t front_bytes = 0;       // now
+    std::uint64_t front_writes = 0;      // locks served by them
     std::uint64_t renames = 0;
     std::uint64_t rename_copies = 0;
     std::uint64_t pool_waits = 0;
@@ -286,6 +296,39 @@ class Buffer {
     lock(std::uint32_t offset, std::uint32_t size, std::uint32_t flags);
     [[nodiscard]] ResResult<void> unlock();
     [[nodiscard]] bool locked() const { return lock_depth_ != 0; }
+    // For the rendering thread: the bytes kept on the processor's side, null
+    // without any (a DEFAULT buffer never read back). Nothing is locked.
+    [[nodiscard]] const std::byte* contents() const;
+
+    // Host with a rendering thread of its own: a DISCARD or
+    // NOOVERWRITE lock of a dynamic buffer that needs nothing from the
+    // rendering thread. The thread of the application writes into the version
+    // it holds; the rendering thread takes a new version over (`adopt`) in
+    // call order. A static buffer often written gives its front copy, and
+    // the bytes written follow in the queue (`front_store`).
+    // Null: lock the ordinary way, the rendering thread at rest.
+    [[nodiscard]] std::byte*
+    front_lock(std::uint32_t offset, std::uint32_t size, std::uint32_t flags);
+    [[nodiscard]] bool front_locked() const { return front_depth_ != 0; }
+    // The version to adopt, when the lock made one.
+    [[nodiscard]] std::optional<PoolBlock> front_unlock();
+    void adopt(const PoolBlock& block);
+    // Range of the front copy locked now; empty when the lock is of another
+    // kind. `write`: false for a read-only lock.
+    struct FrontRange {
+        const std::byte* data = nullptr;
+        std::uint32_t offset = 0, size = 0;
+        bool write = false;
+    };
+    [[nodiscard]] FrontRange front_range() const { return front_range_; }
+    // Rendering thread: the bytes of a front copy, in call order.
+    [[nodiscard]] ResResult<void> front_store(std::uint32_t offset,
+                                              std::uint32_t size,
+                                              const std::byte* data);
+    // Kind of buffer, for the journal of the waits.
+    [[nodiscard]] const char* lock_name() const;
+    // After an ordinary lock, the rendering thread still at rest.
+    void front_follow();
 
     // Address of the data for a vertex or index buffer view: the current
     // version of a dynamic buffer; 0 for a CPU-only buffer.
@@ -324,6 +367,17 @@ class Buffer {
     bool relocked_ = false;    // already read back for a writing lock
     bool keep_failed_ = false; // no memory for the copy: not tried again
     std::uint64_t last_use_ = 0;
+    PoolBlock front_block_; // of the application's thread, as the next three
+    bool front_valid_ = false;
+    unsigned front_depth_ = 0; // locks not yet given back
+    bool front_renamed_ = false;
+    // Copy of the application's thread. Made and freed with the rendering
+    // thread at rest, or by the last release.
+    std::unique_ptr<std::byte[]> front_copy_;
+    FrontRange front_range_;
+    std::uint32_t front_rewrites_ = 0;
+    enum class FrontRefusal { none, first, plain, room };
+    FrontRefusal front_refusal_ = FrontRefusal::none; // last ordinary lock
     std::uint32_t lock_depth_ = 0;
     std::uint32_t lock_offset_ = 0;
     std::uint32_t lock_size_ = 0;
@@ -464,6 +518,8 @@ class ResourceManager {
     pool_gpu(const PoolBlock& block) const;
     [[nodiscard]] ID3D12Resource* pool_resource(const PoolBlock& block) const;
     void destroy_empty_pages();
+    [[nodiscard]] HRESULT create_page(const BlockPool::Answer& answer);
+    void list_pages();
     void defer_release(ComPtr<ID3D12Resource> resource);
     void add_video(std::uint64_t bytes);
     void remove_video(std::uint64_t bytes);
@@ -475,8 +531,14 @@ class ResourceManager {
     CommandPort* port_ = nullptr;
     ResourcePolicy policy_;
     std::unique_ptr<d3d12core::UploadRing> transit_;
+    // Front locks come from the application's thread. Recursive: a wait
+    // inside an allocation may submit, and retire blocks.
+    std::recursive_mutex pool_mutex_;
     BlockPool pool_;
+    // Sized once for the budget: the application's thread adds pages too, and
+    // the rendering thread reads the others meanwhile.
     std::vector<PoolPage> pages_;
+    std::int64_t pages_unlisted_ = 0; // bytes added or freed, for the ledger
     std::vector<Deferred> deferred_;
     std::vector<D3D12_RESOURCE_BARRIER> barriers_;
     std::vector<Transition> scratch_transitions_;

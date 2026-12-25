@@ -32,6 +32,31 @@ keys, measuring thread) is not published here yet.
 
 A measure that is missing is shown as such, never invented.
 
+## The wait in the presentation
+
+Measured in the game on 25 December 2026, direct renderer, no cap: the game
+thread took 95 % of a core, but 23 % of its samples were in short sleeps made
+in a loop by the AMD driver under `Present1`. Windows counts them as work. The
+direct renderer counts the cycles of each `Present1` (`present_wait.hpp`) and
+the panel takes them out of the load of the thread. The bridge (D3D9On12) is
+not corrected: its presentation also does real work.
+
+## One line per minute
+
+While the panel is armed, shown or hidden, the journal of the game gets one
+`play-minute` line per minute: frames per second, 1 % and 0.1 % lows, longest
+frame, busiest thread, processor, card, memory, what held the frames back most
+of the time, game mode and car model. Never the profile, a place or money.
+Hidden, the machine is read every five seconds and nothing is drawn. The
+line stays on the computer of the player, who alone may post the report made
+by the launcher.
+
+## Order at the end of the device
+
+The panel holds references on the game's device. At the last `Release` of the
+game, and before every `Reset`, it lets them go first, then the glyph atlas
+and the flip-model presentation follow their existing rules.
+
 ## Limits
 
 - Seen in the game on 24 December 2026 with the full view, on the usual

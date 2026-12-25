@@ -434,6 +434,13 @@ Buffer::~Buffer() {
     if (kept_) {
         m.stats_.buffer_bytes_kept -= desc_.bytes;
     }
+    if (front_copy_) {
+        m.ledger_.remove(Mapping::shadow, desc_.bytes);
+        m.stats_.front_bytes -= desc_.bytes;
+    }
+    if (front_depth_ != 0 && front_renamed_) {
+        m.pool_release(front_block_, 0); // never adopted, never read
+    }
     if (has_block_) {
         // Recorded draws may still read it until the pending fence.
         m.pool_release(block_, std::max(last_use_, m.core_->pending()));
@@ -473,6 +480,10 @@ ID3D12Resource* Buffer::resource() const {
 
 std::uint64_t Buffer::resource_offset() const {
     return storage_ == Storage::dynamic ? block_.offset : 0U;
+}
+
+const std::byte* Buffer::contents() const {
+    return storage_ == Storage::dynamic ? owner_->pool_cpu(block_) : cpu_.get();
 }
 
 void Buffer::mark_used(std::uint64_t fence) {
@@ -634,6 +645,146 @@ ResResult<void> Buffer::unlock() {
     return result;
 }
 
+std::byte* Buffer::front_lock(std::uint32_t offset, std::uint32_t size,
+                              std::uint32_t flags) {
+    // An ordinary lock not given back yet: the next one is of the same kind.
+    front_refusal_ = FrontRefusal::none;
+    // The depth last: without a front copy, the rendering thread writes it
+    // when it reads a buffer back for the raw attributes.
+    if ((storage_ == Storage::dynamic ? !front_valid_ : !front_copy_) ||
+        lock_depth_ != 0) {
+        front_refusal_ = FrontRefusal::first;
+        return nullptr;
+    }
+    if (size == 0 && offset < desc_.bytes) {
+        size = desc_.bytes - offset;
+    }
+    if (offset >= desc_.bytes || size == 0 || size > desc_.bytes - offset) {
+        return nullptr;
+    }
+    const auto request =
+        decode_lock_flags(flags, (desc_.usage & d3dusage::kDynamic) != 0);
+    if (storage_ != Storage::dynamic) {
+        if (front_depth_ != 0 ||
+            (request.no_dirty_update && desc_.pool == Pool::managed)) {
+            return nullptr; // refused by the ordinary lock
+        }
+        front_depth_ = 1;
+        front_range_ = {front_copy_.get() + offset, offset, size,
+                        !request.read_only};
+        return front_copy_.get() + offset;
+    }
+    // Inside another lock, whatever is asked: the same block, as in `lock`.
+    const bool inside = front_depth_ != 0;
+    // Reading asks nothing of the rendering thread: the newest version is held
+    // here.
+    if (!inside &&
+        (request.read_only ? request.discard
+                           : !request.discard && !request.no_overwrite)) {
+        front_refusal_ = FrontRefusal::plain;
+        return nullptr;
+    }
+    auto& m = *owner_;
+    const std::lock_guard lock(m.pool_mutex_);
+    if (request.discard && !inside) {
+        const auto answer = m.pool_.allocate(desc_.bytes, m.core_->completed());
+        // At once: left mapped, they would add to the pages made below.
+        m.destroy_empty_pages();
+        if (answer.outcome == BlockPool::Outcome::new_page) {
+            // The versions still in the queue are not free yet: without a page
+            // of its own, this thread would wait for them at every frame.
+            const bool made = SUCCEEDED(m.create_page(answer));
+            m.pool_.page_created(answer.block.page, made);
+            if (!made) {
+                front_refusal_ = FrontRefusal::room;
+                return nullptr;
+            }
+        } else if (answer.outcome != BlockPool::Outcome::block) {
+            front_refusal_ = FrontRefusal::room;
+            return nullptr; // the ordinary lock waits for the GPU
+        }
+        front_block_ = answer.block;
+        front_renamed_ = true;
+    }
+    ++front_depth_;
+    return m.pool_cpu(front_block_) + offset;
+}
+
+std::optional<PoolBlock> Buffer::front_unlock() {
+    front_range_ = {};
+    if (--front_depth_ != 0 || !std::exchange(front_renamed_, false)) {
+        return std::nullopt;
+    }
+    return front_block_;
+}
+
+void Buffer::adopt(const PoolBlock& block) {
+    auto& m = *owner_;
+    // First the version the application already writes into, whatever follows.
+    const auto old = std::exchange(block_, block);
+    m.pool_release(old, std::exchange(last_use_, 0));
+    ++renames_;
+    ++m.stats_.renames;
+    ++m.stats_.locks;
+}
+
+ResResult<void> Buffer::front_store(std::uint32_t offset, std::uint32_t size,
+                                    const std::byte* data) {
+    auto& m = *owner_;
+    std::memcpy(cpu_.get() + offset, data, size);
+    ++m.stats_.locks;
+    ++m.stats_.front_writes;
+    return m.upload(*this, offset, size, data);
+}
+
+const char* Buffer::lock_name() const {
+    switch (storage_) {
+    case Storage::cpu:
+        return "LockSystem";
+    case Storage::dynamic:
+        switch (front_refusal_) {
+        case FrontRefusal::none:
+            return "LockBounds";
+        case FrontRefusal::first:
+            return "LockFirst";
+        case FrontRefusal::plain:
+            return "LockPlain";
+        case FrontRefusal::room:
+            return "LockRoom";
+        }
+        break;
+    case Storage::gpu:
+        break;
+    }
+    return has_shadow_ ? "LockStatic" : "LockVideo";
+}
+
+void Buffer::front_follow() {
+    // The second writing lock after the first filling: the application
+    // rewrites this buffer. The ordinary copy is then up to date.
+    auto& m = *owner_;
+    if (front_copy_ && !lock_read_only_) {
+        std::memcpy(front_copy_.get() + lock_offset_, cpu_.get() + lock_offset_,
+                    lock_size_);
+    }
+    if (storage_ == Storage::gpu && has_shadow_ && !front_copy_ &&
+        !lock_read_only_ && ++front_rewrites_ == 2 &&
+        desc_.bytes <= m.policy_.front_buffer &&
+        m.stats_.front_bytes + desc_.bytes <= m.policy_.front_copy_bytes) {
+        front_copy_.reset(new (std::nothrow) std::byte[desc_.bytes]);
+        if (front_copy_) {
+            std::memcpy(front_copy_.get(), cpu_.get(), desc_.bytes);
+            m.ledger_.add(Mapping::shadow, desc_.bytes);
+            m.stats_.front_bytes += desc_.bytes;
+            ++m.stats_.front_copies;
+        }
+    }
+    if (storage_ == Storage::dynamic && front_depth_ == 0) {
+        front_block_ = block_;
+        front_valid_ = true;
+    }
+}
+
 // Manager ---------------------------------------------------------------------
 
 ResourceManager::ResourceManager(CoreDevice& core, CommandPort& port,
@@ -643,7 +794,9 @@ ResourceManager::ResourceManager(CoreDevice& core, CommandPort& port,
           config.budget = policy.pool_budget;
           config.page_bytes = policy.pool_page_bytes;
           return config;
-      }()) {}
+      }()) {
+    pages_.resize(pool_.max_page_slots());
+}
 
 CoreResult<std::unique_ptr<ResourceManager>>
 ResourceManager::create(CoreDevice& core, CommandPort& port,
@@ -958,6 +1111,7 @@ ResourceManager::create_buffer(const BufferDesc& desc) {
         }
         buffer->block_ = *block;
         buffer->has_block_ = true;
+        buffer->front_follow(); // its first lock need not wait
     } else if (storage == Buffer::Storage::gpu) {
         const HRESULT hr = committed_buffer(
             core_->device(), D3D12_HEAP_TYPE_DEFAULT, desc.bytes,
@@ -1425,39 +1579,63 @@ void ResourceManager::retire() {
     std::erase_if(deferred_,
                   [&](const Deferred& d) { return d.fence <= completed; });
     transit_->retire(completed);
+    const std::lock_guard lock(pool_mutex_);
     pool_.retire(completed);
+    list_pages();
+}
+
+// Under pool_mutex_, by either thread: only the page of the answer is written,
+// that no block published yet names.
+HRESULT ResourceManager::create_page(const BlockPool::Answer& answer) {
+    if (answer.block.page >= pages_.size()) {
+        return E_OUTOFMEMORY; // never grown: the other thread reads it
+    }
+    PoolPage page;
+    page.bytes = answer.page_bytes;
+    HRESULT hr =
+        committed_buffer(core_->device(), D3D12_HEAP_TYPE_UPLOAD, page.bytes,
+                         D3D12_RESOURCE_STATE_GENERIC_READ, page.resource);
+    void* mapped = nullptr;
+    if (SUCCEEDED(hr)) {
+        const D3D12_RANGE nothing{0, 0};
+        hr = page.resource->Map(0, &nothing, &mapped);
+    }
+    if (FAILED(hr)) {
+        return hr;
+    }
+    page.mapped = static_cast<std::byte*>(mapped);
+    page.gpu = page.resource->GetGPUVirtualAddress();
+    pages_[answer.block.page] = std::move(page);
+    pages_unlisted_ += static_cast<std::int64_t>(answer.page_bytes);
+    return S_OK;
+}
+
+// The ledger belongs to the rendering thread.
+void ResourceManager::list_pages() {
+    const auto bytes = std::exchange(pages_unlisted_, 0);
+    if (bytes > 0) {
+        ledger_.add(Mapping::pool, static_cast<std::uint64_t>(bytes));
+    } else if (bytes < 0) {
+        ledger_.remove(Mapping::pool, static_cast<std::uint64_t>(-bytes));
+    }
 }
 
 ResResult<PoolBlock> ResourceManager::pool_allocate(std::uint64_t bytes) {
+    const std::lock_guard lock(pool_mutex_);
     for (int attempt = 0; attempt < 64; ++attempt) {
         const auto answer = pool_.allocate(bytes, core_->completed());
         destroy_empty_pages();
+        list_pages();
         switch (answer.outcome) {
         case BlockPool::Outcome::block:
             return answer.block;
         case BlockPool::Outcome::new_page: {
-            PoolPage page;
-            page.bytes = answer.page_bytes;
-            HRESULT hr = committed_buffer(
-                core_->device(), D3D12_HEAP_TYPE_UPLOAD, page.bytes,
-                D3D12_RESOURCE_STATE_GENERIC_READ, page.resource);
-            void* mapped = nullptr;
-            if (SUCCEEDED(hr)) {
-                const D3D12_RANGE nothing{0, 0};
-                hr = page.resource->Map(0, &nothing, &mapped);
-            }
-            if (FAILED(hr)) {
+            if (const HRESULT hr = create_page(answer); FAILED(hr)) {
                 pool_.page_created(answer.block.page, false);
                 return std::unexpected(refuse(refusal::kPoolExhausted,
                                               kD3dErrOutOfVideoMemory, hr));
             }
-            page.mapped = static_cast<std::byte*>(mapped);
-            page.gpu = page.resource->GetGPUVirtualAddress();
-            if (pages_.size() <= answer.block.page) {
-                pages_.resize(std::size_t{answer.block.page} + 1);
-            }
-            pages_[answer.block.page] = std::move(page);
-            ledger_.add(Mapping::pool, answer.page_bytes);
+            list_pages();
             pool_.page_created(answer.block.page, true);
             return answer.block;
         }
@@ -1478,6 +1656,7 @@ ResResult<PoolBlock> ResourceManager::pool_allocate(std::uint64_t bytes) {
 
 void ResourceManager::pool_release(const PoolBlock& block,
                                    std::uint64_t fence) {
+    const std::lock_guard lock(pool_mutex_);
     pool_.release(block, fence);
 }
 
@@ -1495,13 +1674,14 @@ ID3D12Resource* ResourceManager::pool_resource(const PoolBlock& block) const {
 }
 
 void ResourceManager::destroy_empty_pages() {
+    const std::lock_guard lock(pool_mutex_);
     for (const auto page : pool_.take_empty_pages()) {
         if (page >= pages_.size() || !pages_[page].resource) {
             continue;
         }
         auto& p = pages_[page];
         p.resource->Unmap(0, nullptr);
-        ledger_.remove(Mapping::pool, p.bytes);
+        pages_unlisted_ -= static_cast<std::int64_t>(p.bytes);
         p = PoolPage{};
     }
 }
@@ -1533,8 +1713,15 @@ ResResult<void> ResourceManager::reset() {
         return std::unexpected(device_error(idle.error()));
     }
     retire();
-    pool_.trim();
-    destroy_empty_pages();
+    {
+        const std::lock_guard lock(pool_mutex_);
+        pool_.trim();
+    }
+    {
+        const std::lock_guard lock(pool_mutex_);
+        destroy_empty_pages();
+        list_pages();
+    }
     ++stats_.resets;
     return {};
 }

@@ -1,35 +1,46 @@
-# Projet Oʻahu player preview 0.1.1
+# Projet Oʻahu player preview 0.1.2
 
-A new launcher, a performance panel inside the game, and the Xbox 360 buttons redrawn in HD. Bring your own PC copy of Test Drive Unlimited 1.66 A. If you have 0.1.0, the launcher updates itself when it opens.
+Steering wheels, pedals and shifters, sharper roads, and a faster direct renderer. Bring your own PC copy of Test Drive Unlimited 1.66 A. If you have 0.1.1, the launcher updates itself when it opens.
 
 ### What changes for you
 
-- **New launcher home page.** Your last car, your playing time over seven days, your latest session and your controller, at a glance. It works with the mouse, the keyboard and the controller.
-- **Performance panel.** Press **F9** in game. It shows the frame rate, the time of each frame, the video memory Windows grants the game, split by use, and in plain words what limits the speed: the graphics card, the processor, your frame cap, or the game itself. **Shift+F9** saves a report on your PC. Nothing is sent.
-- **Xbox 360 (HD) buttons.** The button style of the console version, redrawn from scratch in high definition. Choose it in **Controls** > **Button icons**. The modern style stays the default.
-- **Your choice of frame cap.** Your screen's rate, just below it for variable refresh rate displays, fixed steps from 60 to 240, or no cap at all.
-- **Discord status in six languages.** It follows the launcher's language, or Windows if you never chose one.
-- **Car rental desk.** **Details** now shows the right controller button.
+- **Steering wheel, pedals and shifter.** Open the new **Wheel** page in the launcher and choose **Set up my wheel**. It asks for each control in turn: steering, throttle, brake, then what you have among clutch, handbrake, paddles, H-pattern shifter and buttons. Separate USB pedals and shifters work together. With an H-pattern shifter, you change gears yourself, with the clutch if you set one up. Your saved profile is not changed, and your controller and keyboard keep working.
+- **Force feedback.** Your wheel receives the forces the game computes for the car. Choose the strength on the **Wheel** page. It starts at 30%, on purpose.
+- **Sharper roads.** Texture filtering is now 16x by default. Choose 8x, 4x or the game's own in **Graphics** > **Texture filtering**.
+- **My games.** A new launcher page lists your last games, how each one ended, and its log. **Preferences** > **Create a test report** writes one text file you can read, then attach to a problem report. Nothing is sent.
+- **Whole button pairs.** LT+RT and LB+RB are no longer cut off in the garage and on the map.
 
 ### Trials, off by default
 
-- **Direct D3D12 renderer.** The game drawn by our own Direct3D 12 code instead of the Windows translation layer. The first time, the launcher prepares the graphics programs from your own copy of the game: allow about a minute and a half and 170 MB. If anything fails, the game starts with the usual renderer. The pictures looked the same in our test, and OBS captured it.
-- **64-bit version.** A first look at the game we are rebuilding: free drive on a copy of your profile. No races, no dealers, and nothing is saved. Its menu follows the language of Windows when your copy of the game has it. Turn it off to return to the usual game.
+- **Direct D3D12 renderer: much faster.** Our own graphics code now runs on a second processor thread, while the original game makes all its graphics calls on one. On our test PC, on the same straight road without a frame cap, it went from 120 to 179 frames per second. This is one run of each, on one PC with an AMD card, so your gain will differ. Turn it on in **Graphics** > **Direct D3D12 rendering (trial)**. The first start prepares it from your own copy of the game: allow about a minute and a half and 170 MB. If anything fails, the game starts with the usual renderer.
+- **64-bit version.** A first look at the game we are rebuilding: free drive on a copy of your profile. No races, no dealers, and nothing is saved.
+
+### Steering wheels: please read this first
+
+**No real wheel has been tried yet.** We drove in the game with a simulated wheel: steering, pedals, clutch, H-pattern shifter and paddles. Force feedback was checked with simulated devices only.
+
+- Keep your hands off the rim the first time the car appears on the road. If the wheel pulls hard, pause the game or unplug the wheel, then lower the strength.
+- Set your wheel to **PC mode**. A wheel in Xbox mode is not found by the setup.
+- Stopping without the clutch stalls the engine, as in the game.
 
 ### How we tested it
 
-Two complete runs of this exact mod build in the game on 24 December 2026, on one Windows 11 PC, with a virtual Xbox controller and a test profile. One run used the default settings, the other the Xbox 360 (HD) buttons and the full performance panel. Each run went from the title screen to the house, the garage, the road, the map, the start of a race, every options page and **Quit**. We reviewed the captures. The game closed by itself and the original saves were unchanged.
+Three sessions with the exact files of this release, on one Windows 11 PC with an AMD card, on a test profile, with captures reviewed one by one:
 
-The launcher was checked separately: install, uninstall with progress kept, reinstall, the 64-bit version opened and closed from the installed copy, then complete removal. The Direct D3D12 renderer had its own in-game run on an earlier build of this version.
+- **Full tour with a simulated Xbox controller, usual renderer:** home, garage, car interior, road, radio, windows, map, GPS target, race start, driving, pause, options and QUIT. OBS game capture showed the right picture.
+- **The same tour with the direct D3D12 renderer:** no visible difference in the picture. At the same moment of the same race, the panel showed 73 frames per second with the usual renderer and 159 with the direct one, with a cap at 160.
+- **Simulated wheel with pedals and H-pattern shifter, direct renderer:** pulling away, stalling and restarting, second gear, reverse, unplugging and replugging.
+
+The game closed normally each time and the original saves were unchanged.
 
 These are our own tests. No player has tried this build yet.
 
 ### Still to be checked in game
 
-- Physical controllers with this exact build. The in-game test used a virtual Xbox controller, so vibration was not checked either.
-- Physical PlayStation controllers and their button prompts.
-- Variable refresh rate on real G-SYNC and FreeSync displays. The panel only says when it is possible.
-- Game languages other than French. In our test, an existing profile stayed in French when the launcher asked for English.
+- Every real steering wheel, pedal set, shifter and force feedback.
+- The direct D3D12 renderer on NVIDIA and Intel cards, and switching windows while it runs.
+- Physical controllers and vibration with this exact build, and PlayStation controllers with their button prompts.
+- Variable refresh rate on real G-SYNC and FreeSync displays.
 - RTSS and Xbox Game Bar overlays with this build. They were last checked with 0.1.0.
 - OBS capture and overlays in the windowed and exclusive full screen modes.
 
@@ -41,7 +52,7 @@ Requires x64 Windows. Designed for Windows 10 (version 1703 or later) and Window
 2. Extract the **whole archive** into a new folder outside the game folder. Keep all the files together.
 3. Double-click `ProjetOahu.exe` in the extracted folder.
 4. Choose **Prepare the game**. If asked, select your original game folder. The launcher makes a separate copy. The first time, it copies the game saves available locally in Windows Documents into your preview profile. If it finds none, you start with an empty profile.
-5. Connect your controller and choose **Play**.
+5. Connect your controller, or set up your wheel on the **Wheel** page, and choose **Play**.
 
 Your preview progress stays separate. To go back, close the preview and start your original game as usual. To remove the preview, close the launcher and choose **Projet Oʻahu** > **Uninstall** in Windows **Apps**. Leave progress set to **kept**. See the Player Guide for save locations.
 
@@ -57,24 +68,25 @@ By default, the launcher checks for updates when it opens. It installs them auto
 
 ### Known issues
 
-- On the road, the game itself still limits the frame rate on fast PCs. The panel says so. This is what we are working on next.
+- With the usual renderer, the game itself still limits the frame rate on fast PCs. The performance panel (**F9**) says so.
 - The performance panel does not appear in OBS game captures. The game itself is captured normally.
+- On an existing profile, choosing another game language in the launcher may have no effect.
 - **Binding a key** in the options still shows a mouse icon.
-- This release does not support steering wheels or force feedback. There is no confirmed general fix for traffic stutter.
+- There is no confirmed general fix for traffic stutter.
 
 ### Report a problem
 
-If the game stops unexpectedly, diagnostic files may be available on your PC. They are not sent automatically.
+Choose **Preferences** > **Create a test report** and attach the file. It holds your hardware, your options, your wheel setup, how your last games ended, the troubles of the last one and one line per minute of it (frame rate, game mode, car). It leaves out names, folders and serial numbers. Read it before you post it. For stutter, press **Shift+F9** when it happens: the measure joins the report.
 
-For stutter, press **Shift+F9** when it happens and attach the report. Describe the problem. Include the last session message if available, your Windows version and controller model. Remove names and personal paths. Keep crash files private. They can contain personal information.
+Keep crash files private. They can contain personal information.
 
 Open a [project issue](https://github.com/Anniiki/projet-oahu/issues).
 
 ### Files
 
-- `ProjetOahu-0.1.1-windows.zip` contains the launcher and mod.
+- `ProjetOahu-0.1.2-windows.zip` contains the launcher and mod.
 - Use `SHA256SUMS.txt` to check that your download matches the published files.
-- Matching public source: tag `v0.1.1`. This build also contains parts that are not in the public repository, such as the 64-bit trial, the controller layer and its button icons, the code that places the performance panel in the game, the fix that keeps the graphics settings, and the fixes for RTSS and OBS.
+- Matching public source: tag `v0.1.2`. This build also contains parts that are not in the public repository, such as the 64-bit trial, the controller and wheel layers in the game, the button icons, the code that places the performance panel in the game, the fix that keeps the graphics settings, and the fixes for RTSS and OBS.
 
 The download includes no game executable, original game archives, saves or product keys.
 

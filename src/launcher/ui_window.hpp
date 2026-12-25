@@ -5,6 +5,7 @@
 // Release build only; test variants never open a window. The same drawing
 // can be rendered to a PNG file without any window, for reviews.
 
+#include "tdur/input/wheel_devices.hpp"
 #include "tdur/launcher/options.hpp"
 #include "tdur/launcher/play_history.hpp"
 #include "tdur/launcher/ui_model.hpp"
@@ -76,6 +77,16 @@ struct PreviewRequest {
     PlayHistory history;
     std::uint64_t now_ms = 0;
     bool controller = false;
+    // The games page: its list, and the first one open on this log.
+    std::vector<OwnedText> games;
+    std::optional<std::string> game_log;
+    bool trouble_only = false;
+    // The wheel page: the devices found with their states, the setup kept,
+    // the assistant open on its first step.
+    std::vector<input::wheel::DeviceInfo> wheel_devices;
+    std::vector<input::wheel::DeviceState> wheel_states;
+    std::optional<input::wheel::WheelSetup> wheel_setup;
+    bool wheel_assistant = false;
     unsigned width = 1280;
     unsigned height = 760;
     std::filesystem::path file;

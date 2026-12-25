@@ -4,6 +4,8 @@
 
 #include "ui_window.hpp"
 
+#include "tdur/launcher/game_log.hpp"
+
 #include <windows.h>
 
 #include <objbase.h>
@@ -20,8 +22,9 @@ namespace {
 using namespace tdur::launcher;
 namespace fs = std::filesystem;
 
-constexpr const char* kPageNames[] = {
-    "home", "graphics", "gameplay", "controls", "preferences", "news", "about"};
+constexpr const char* kPageNames[] = {"home",        "graphics", "gameplay",
+                                      "controls",    "wheel",    "games",
+                                      "preferences", "news",     "about"};
 static_assert(std::size(kPageNames) == std::size(kPages));
 
 int write_preview(const WindowContext& context, PreviewRequest request,
@@ -122,6 +125,106 @@ int run(int argc, wchar_t** argv) {
             context, played,
             out / (french ? "home-small-fr.png" : "home-small-en.png"));
         written += 2;
+    }
+    // The wheel page: the assistant, then the commands of a wheel set up.
+    for (const auto language : {Language::french, Language::english}) {
+        namespace wheel = tdur::input::wheel;
+        const bool french = language == Language::french;
+        PreviewRequest request;
+        request.page = Page::wheel;
+        request.language = language;
+        request.update.phase = UpdatePhase::up_to_date;
+        request.update.installed = "0.3.0";
+        wheel::DeviceInfo device;
+        device.key = {0x1234, 0x0001, 0};
+        device.name = "Example Racing Wheel";
+        request.wheel_devices.push_back(device);
+        device.key.product = 2;
+        device.name = "Example Pedals";
+        request.wheel_devices.push_back(device);
+        request.wheel_states.resize(2);
+        request.wheel_states[0].has_axis.set(0);
+        request.wheel_states[0].axes[0] = 22000;
+        request.wheel_states[0].buttons.set(3);
+        request.wheel_states[0].buttons.set(5);
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            request.wheel_states[1].has_axis.set(axis);
+        request.wheel_states[1].axes[0] = 20000;
+        request.wheel_assistant = true;
+        failures += write_preview(
+            context, request,
+            out / (french ? "wheel-setup-fr.png" : "wheel-setup-en.png"));
+        request.wheel_assistant = false;
+        wheel::WheelSetup setup;
+        setup.devices = {{0x1234, 0x0001, 0}, {0x1234, 0x0002, 0}};
+        const auto give = [&](wheel::Control control, wheel::Source source) {
+            setup.sources[static_cast<std::size_t>(control)] = source;
+        };
+        using enum wheel::SourceKind;
+        give(wheel::Control::steer_left, {0, axis, 0, {}, 32768, 0});
+        give(wheel::Control::steer_right, {0, axis, 0, {}, 32768, 65535});
+        give(wheel::Control::throttle, {1, axis, 0, {}, 65535, 0});
+        give(wheel::Control::brake, {1, axis, 1, {}, 65535, 0});
+        give(wheel::Control::clutch, {1, axis, 2, {}, 65535, 0});
+        give(wheel::Control::gear_reverse, {0, button, 9, {}, 0, 0});
+        give(wheel::Control::gear_1, {0, button, 2, {}, 0, 0});
+        give(wheel::Control::gear_2, {0, button, 3, {}, 0, 0});
+        give(wheel::Control::horn, {0, button, 5, {}, 0, 0});
+        request.wheel_states[1].axes[1] = 65535;
+        request.wheel_states[1].axes[2] = 65535;
+        request.wheel_setup = setup;
+        failures += write_preview(
+            context, request,
+            out / (french ? "wheel-ready-fr.png" : "wheel-ready-en.png"));
+        // The most there can be: four devices in the smallest window, whose
+        // frame takes about forty lines.
+        request.width = 1100;
+        request.height = 581;
+        request.wheel_devices.resize(4, request.wheel_devices.back());
+        request.wheel_states.resize(4);
+        failures += write_preview(
+            context, request,
+            out / (french ? "wheel-small-fr.png" : "wheel-small-en.png"));
+        written += 3;
+    }
+    // The games played, then one of them open on its log.
+    for (const auto language : {Language::french, Language::english}) {
+        const bool french = language == Language::french;
+        PreviewRequest games;
+        games.page = Page::games;
+        games.language = language;
+        games.update.phase = UpdatePhase::up_to_date;
+        games.update.installed = "0.3.0";
+        PlayedSession game;
+        game.start_ms = 1798146000000ull;
+        for (const auto end : {GameEnd::normal, GameEnd::crashed,
+                               GameEnd::normal, GameEnd::froze}) {
+            game.end = end;
+            games.games.push_back(
+                {game_title(game, 60, true), game_title(game, 60, false)});
+            game.start_ms -= 40000000ull;
+        }
+        failures += write_preview(
+            context, games,
+            out / (french ? "games-list-fr.png" : "games-list-en.png"));
+        std::string log;
+        for (int i = 0; i < 400; ++i)
+            log += "project=x pid=1 tid=2 tick=" + std::to_string(1000 * i) +
+                   (i % 40 == 39 ? " event=present-stall error=0 reason=gap_ms="
+                                 : " event=frametime-summary error=0 reason=") +
+                   std::to_string(i) + " path=\r\n";
+        games.game_log = log;
+        games.focus = 4;
+        failures += write_preview(
+            context, games,
+            out / (french ? "games-log-fr.png" : "games-log-en.png"));
+        games.trouble_only = true;
+        games.width = 1100;
+        games.height = 620;
+        failures += write_preview(
+            context, games,
+            out / (french ? "games-trouble-fr.png" : "games-trouble-en.png"));
+        written += 3;
     }
     context.play_available = false;
     context.play_reason = {

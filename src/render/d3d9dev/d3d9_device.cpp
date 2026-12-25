@@ -1,6 +1,7 @@
 #include "tdur/render/d3d9dev/d3d9_device.hpp"
 
 #include "tdur/render/d3d12core/d3d12_core.hpp"
+#include "tdur/render/d3d9dev/call_queue.hpp"
 #include "tdur/render/d3d9dev/d3d9_scene.hpp"
 #include "tdur/render/d3d9dev/d3d9_state.hpp"
 #include "tdur/render/d3d9res/resources.hpp"
@@ -19,6 +20,7 @@
 #include <exception>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -77,6 +79,11 @@ void device_release(Device* device);
 // otherwise: every path that changes the counts, the bindings or the queues
 // of the device takes it.
 void device_lock(Device* device);
+// Null without a rendering thread, or on that thread itself.
+CallQueue* device_queue(Device* device);
+class Object;
+void queue_last_release(CallQueue& queue, Object* object);
+void queue_revival(CallQueue& queue, Object* object);
 void device_unlock(Device* device);
 
 class DeviceLock {
@@ -104,6 +111,12 @@ class Object {
             device_add_ref(device_);
         }
     }
+    // Made by the device for itself: no reference of the application, none on
+    // the device. Alive from its first bind() to its last unbind().
+    struct Internal {};
+    Object(Device* device, Kind kind, Internal)
+        : device_(device), kind_(kind), standalone_(true), refs_(0),
+          released_(true) {}
     virtual ~Object() = default;
     Object(const Object&) = delete;
     Object& operator=(const Object&) = delete;
@@ -121,6 +134,14 @@ class Object {
         DeviceLock lock(device_);
         const ULONG r = ++refs_;
         if (r == 1) {
+            // Given back by a Get method: still bound, so alive, whatever
+            // the queue holds; revived after its last release, in order.
+            if (CallQueue* const queue = device_queue(device_);
+                queue != nullptr && !queue->idle()) {
+                queue_revival(*queue, this);
+            } else {
+                released_ = false;
+            }
             device_add_ref(device_);
         }
         return r;
@@ -137,8 +158,15 @@ class Object {
             // dropped after it, the device may go with it.
             DeviceLock lock(d);
             r = --refs_;
-            if (r == 0 && internal_ == 0) {
-                delete this;
+            if (r == 0) {
+                if (CallQueue* const queue = device_queue(d);
+                    queue != nullptr && !queue->idle()) {
+                    // Queued calls may still name the object: it goes after
+                    // them, in call order.
+                    queue_last_release(*queue, this);
+                } else {
+                    last_release();
+                }
             }
         }
         if (r == 0) {
@@ -153,10 +181,18 @@ class Object {
     void unbind() {
         DeviceLock lock(device_);
         Object& o = owner();
-        if (--o.internal_ == 0 && o.refs_ == 0) {
+        if (--o.internal_ == 0 && o.released_) {
             delete &o;
         }
     }
+    // The application gave its last reference back.
+    void last_release() {
+        released_ = true;
+        if (internal_ == 0) {
+            delete this;
+        }
+    }
+    void revive() { released_ = false; }
 
   protected:
     Device* device_;
@@ -165,6 +201,8 @@ class Object {
     Kind kind_;
     bool standalone_;
     std::atomic<ULONG> refs_{1};
+    // Both belong to the thread that renders.
+    bool released_ = false;
     ULONG internal_ = 0;
 };
 
@@ -636,6 +674,8 @@ struct FrameCensus {
     std::uint64_t frame_ticks = 0;
     LARGE_INTEGER frequency{};
     std::uint64_t frame_draws = 0; // stats_.draws at the start of the frame
+    std::string trace;             // frames waiting for a journal line
+    std::uint32_t traced = 0;
 };
 
 // Length in tokens of a SM2 or SM3 program, end token included; 0 when the
@@ -1117,6 +1157,8 @@ const std::shared_ptr<Image>& texture_image(Object* o) {
 template <class I> class ChildBase : public I, public Object {
   public:
     ChildBase(Device* device, Kind kind) : Object(device, kind, true) {}
+    ChildBase(Device* device, Kind kind, Object::Internal internal)
+        : Object(device, kind, internal) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (out == nullptr) {
             return E_POINTER;
@@ -1144,6 +1186,16 @@ class Declaration final : public ChildBase<IDirect3DVertexDeclaration9> {
                 std::vector<core::VertexElement> elements)
         : ChildBase(device, Kind::declaration), d3d9_(std::move(d3d9)),
           elements_(std::move(elements)) {
+        convert();
+    }
+    Declaration(Device* device, std::vector<D3DVERTEXELEMENT9> d3d9,
+                std::vector<core::VertexElement> elements,
+                Object::Internal internal)
+        : ChildBase(device, Kind::declaration, internal),
+          d3d9_(std::move(d3d9)), elements_(std::move(elements)) {
+        convert();
+    }
+    void convert() {
         for (auto& e : elements_) {
             streams_ = std::max<UINT>(streams_, e.stream + 1U);
             const auto& src = d3d9_[static_cast<size_t>(&e - elements_.data())];
@@ -1300,6 +1352,38 @@ struct StateRecord {
     std::map<DWORD, BOOL> light_enabled;
 };
 
+// The state the application last set, kept on its side so that a Get
+// method answers without waiting. An unknown value is read from the device,
+// at rest, then kept.
+template <class T> struct Known {
+    T value{};
+    bool known = false;
+    void set(const T& v) {
+        value = v;
+        known = true;
+    }
+};
+struct FrontState {
+    struct Stream {
+        IDirect3DVertexBuffer9* buffer = nullptr;
+        UINT offset = 0;
+        UINT stride = 0;
+    };
+    std::array<Known<IDirect3DSurface9*>, 4> targets{};
+    Known<IDirect3DSurface9*> depth{};
+    std::array<Known<IDirect3DBaseTexture9*>, 16> textures{};
+    std::array<Known<DWORD>, 256> render{};
+    std::array<std::array<Known<DWORD>, 16>, 16> samplers{};
+    std::array<std::array<Known<DWORD>, 33>, 8> stages{};
+    std::array<Known<Stream>, 16> streams{};
+    std::array<Known<UINT>, 16> frequencies{};
+    Known<IDirect3DIndexBuffer9*> indices{};
+    Known<IDirect3DVertexDeclaration9*> declaration{};
+    Known<DWORD> fvf{};
+    Known<IDirect3DVertexShader9*> vertex_shader{};
+    Known<IDirect3DPixelShader9*> pixel_shader{};
+};
+
 // IDirect3DStateBlock9 of a recorded block.
 // Apply replays the recorded values through the device's Set methods;
 // Capture reads the current values of the recorded or predefined keys back.
@@ -1330,9 +1414,12 @@ class StateBlock final : public IDirect3DStateBlock9, public Object {
     HRESULT STDMETHODCALLTYPE Capture() override;
     HRESULT STDMETHODCALLTYPE Apply() override;
     [[nodiscard]] StateRecord& record() { return record_; }
+    // Every state (D3DSBT_ALL): what the application knew comes back too.
+    bool whole = false;
 
   private:
     StateRecord record_;
+    std::unique_ptr<FrontState> seen_;
 };
 
 // ---------------------------------------------------------------------------
@@ -1349,6 +1436,9 @@ class Query final : public ChildBase<IDirect3DQuery9> {
     HRESULT STDMETHODCALLTYPE GetData(void* data, DWORD size,
                                       DWORD flags) override;
     HRESULT init();
+    HRESULT issue(DWORD flags);
+    HRESULT read(void* data, DWORD size, DWORD flags);
+    HRESULT answer(void* data, DWORD size, DWORD flags);
     void close_segment(ID3D12GraphicsCommandList* list) {
         list->EndQuery(heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, 0);
         if (segments_ < max_segments)
@@ -1371,8 +1461,22 @@ class Query final : public ChildBase<IDirect3DQuery9> {
     D3DQUERYTYPE type_;
     bool open_ = false;
     std::uint64_t fence_ = 0;
+    // Issue calls queued, then run, by the rendering thread.
+    std::uint32_t issued_ = 0;
+    std::atomic<std::uint32_t> ran_{0};
+    bool flush_asked_ = false;
     ComPtr<ID3D12QueryHeap> heap_;
     ComPtr<ID3D12Resource> result_;
+};
+
+// What a whole state block captures of the front state, and gives back.
+std::unique_ptr<FrontState> front_captured(Device& device);
+void front_applied(Device& device, const FrontState* seen);
+bool front_recording(Device& device);
+
+class ThreadedDevice;
+struct ThreadedDeviceDeleter {
+    void operator()(ThreadedDevice* front) const;
 };
 
 class Device final : public IDirect3DDevice9 {
@@ -1381,9 +1485,15 @@ class Device final : public IDirect3DDevice9 {
 
   public:
     struct Guard {
-        explicit Guard(Device* d, bool measure = true)
+        explicit Guard(Device* d, bool measure = true,
+                       const char* from = __builtin_FUNCTION())
             : device(d), timed(measure),
               mutex(d->multithreaded_ ? &d->mutex_ : nullptr) {
+            // Any method outside the rendering thread first lets
+            // the queued calls end; the ones worth it are queued instead.
+            if (d->queue_) {
+                d->settle(from);
+            }
             if (mutex != nullptr) {
                 mutex->lock();
             }
@@ -1444,6 +1554,11 @@ class Device final : public IDirect3DDevice9 {
     [[nodiscard]] std::uint64_t completed() const { return core_->completed(); }
     core::CoreDevice& core() { return *core_; }
     [[nodiscard]] Surface* backbuffer_surface() const { return backbuffer_; }
+    // The same objects from its creation to its end.
+    [[nodiscard]] SwapChain* swap_chain() const { return swap_object_; }
+    [[nodiscard]] std::uint64_t front_writes() const {
+        return resources_ ? resources_->stats().front_writes : 0;
+    }
     [[nodiscard]] const D3DPRESENT_PARAMETERS& parameters() const {
         return params_;
     }
@@ -1462,10 +1577,11 @@ class Device final : public IDirect3DDevice9 {
     ULONG STDMETHODCALLTYPE Release() override {
         const auto left = options_.references_left;
         void* const context = options_.context;
+        IDirect3DDevice9* const device = shown();
         const ULONG r = --refs_;
         if (r == 0) {
             delete this;
-        } else if (left != nullptr && left(this, r, context)) {
+        } else if (left != nullptr && left(device, r, context)) {
             return 0; // The host's references were the last ones.
         }
         return r;
@@ -2154,6 +2270,18 @@ class Device final : public IDirect3DDevice9 {
     HRESULT STDMETHODCALLTYPE CreateQuery(D3DQUERYTYPE type,
                                           IDirect3DQuery9** out) override;
 
+    // The rendering on a thread of its own. The application then
+    // holds `front_`, which queues the frequent calls for this device.
+    bool start_rendering_thread();
+    [[nodiscard]] IDirect3DDevice9* shown();
+    [[nodiscard]] CallQueue* queue() const {
+        return queue_ && !queue_->on_consumer() ? queue_.get() : nullptr;
+    }
+    void settle(const char* from);
+    void present_queued();
+    [[nodiscard]] const DirectOptions& options() const { return options_; }
+    [[nodiscard]] bool usable() const { return lost_ == Lost::none; }
+
     // Shared by the device and its swap chain.
     HRESULT present_frame(const RECT* source, const RECT* dest, HWND window,
                           const RGNDATA* dirty);
@@ -2441,7 +2569,7 @@ class Device final : public IDirect3DDevice9 {
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 3> null_srv_{};
     ComPtr<ID3D12Resource> zero_buffer_;
 
-    std::array<std::shared_ptr<Image>, core::DirectSwapChain::kBufferCount>
+    std::array<std::shared_ptr<Image>, core::DirectSwapChain::kMaxBuffers>
         back_;
     Surface* backbuffer_ = nullptr; // internal reference
     Surface* auto_depth_ = nullptr; // internal reference
@@ -2528,7 +2656,7 @@ class Device final : public IDirect3DDevice9 {
     std::uint32_t bound_sampler_mask_ = 0;
     bool depth_bound_ = false;
 
-    Lost lost_ = Lost::none;
+    std::atomic<Lost> lost_{Lost::none};
     bool presented_once_ = false;
     bool initialized_ = false;
     bool fail_next_reset_ = false; // trials only
@@ -2541,6 +2669,22 @@ class Device final : public IDirect3DDevice9 {
 
     std::vector<Query*> active_queries_;
     std::deque<Retired> retired_;
+    friend class ThreadedDevice;
+    std::unique_ptr<ThreadedDevice, ThreadedDeviceDeleter> front_;
+    std::unique_ptr<CallQueue> queue_;
+    // Presentations run and shown, counted by the rendering thread.
+    std::atomic<std::uint32_t> frames_done_{0};
+    std::atomic<std::uint32_t> frames_shown_{0};
+    std::atomic<bool> first_shown_{false};
+    // DXGI entry of the last presentations, by their number.
+    std::array<std::atomic<std::int64_t>, 4> present_ticks_{};
+    // Waits for the rendering thread to rest, by the method that asked.
+    struct Settles {
+        std::uint32_t count = 0;
+        std::int64_t ticks = 0;
+    };
+    std::map<std::string_view, Settles> settles_;
+    std::int64_t settle_ticks_ = 0;
     unsigned guard_depth_ = 0;
     bool timing_ = false; // methods timed during this frame
     DirectStats stats_;
@@ -2554,6 +2698,14 @@ void device_lock(Device* device) {
         device->mutex().lock();
     }
 }
+CallQueue* device_queue(Device* device) { return device->queue(); }
+void queue_last_release(CallQueue& queue, Object* object) {
+    (void)queue.push([object](void*, std::byte*) { object->last_release(); },
+                     0);
+}
+void queue_revival(CallQueue& queue, Object* object) {
+    (void)queue.push([object](void*, std::byte*) { object->revive(); }, 0);
+}
 void device_unlock(Device* device) {
     if (device->multithreaded()) {
         device->mutex().unlock();
@@ -2565,7 +2717,7 @@ HRESULT STDMETHODCALLTYPE ResourceBase<I>::GetDevice(IDirect3DDevice9** out) {
     if (out == nullptr) {
         return D3DERR_INVALIDCALL;
     }
-    *out = device_;
+    *out = device_->shown();
     device_->AddRef();
     return D3D_OK;
 }
@@ -2575,7 +2727,7 @@ HRESULT STDMETHODCALLTYPE ChildBase<I>::GetDevice(IDirect3DDevice9** out) {
     if (out == nullptr) {
         return D3DERR_INVALIDCALL;
     }
-    *out = device_;
+    *out = device_->shown();
     device_->AddRef();
     return D3D_OK;
 }
@@ -2645,6 +2797,25 @@ Query::~Query() {
 }
 
 HRESULT Query::Issue(DWORD flags) {
+    if (CallQueue* const queue = device_->queue()) {
+        flush_asked_ = false;
+        ++issued_;
+        (void)queue->push(
+            [this, flags](void*, std::byte*) {
+                try {
+                    (void)issue(flags);
+                } catch (...) {
+                    overflow_ = true; // refused by GetData, never awaited
+                }
+                ran_.fetch_add(1, std::memory_order_release);
+            },
+            0);
+        return device_->usable() ? D3D_OK : D3DERR_DEVICELOST;
+    }
+    return issue(flags);
+}
+
+HRESULT Query::issue(DWORD flags) {
     Device::Guard guard(device_);
     auto* list = device_->list_;
     if (!list || device_->lost_ != Device::Lost::none)
@@ -2677,7 +2848,38 @@ HRESULT Query::Issue(DWORD flags) {
 }
 
 HRESULT Query::GetData(void* data, DWORD size, DWORD flags) {
+    if (CallQueue* const queue = device_->queue()) {
+        // "Not ready" is a legal answer: nobody waits for the rendering
+        // thread here. A flush asked is queued once per Issue.
+        if (ran_.load(std::memory_order_acquire) != issued_ ||
+            (!open_ && !overflow_ && device_->usable() &&
+             device_->completed() < fence_)) {
+            if ((flags & D3DGETDATA_FLUSH) &&
+                !std::exchange(flush_asked_, true)) {
+                (void)queue->push(
+                    [this](void*, std::byte*) {
+                        (void)read(nullptr, 0, D3DGETDATA_FLUSH);
+                    },
+                    0);
+            }
+            queue->publish();
+            return S_FALSE;
+        }
+        if (!open_ && !overflow_ && device_->usable()) {
+            // Ended, and the card is past it: nothing changes this query any
+            // more, so the calls still queued are not waited for.
+            return answer(data, size, flags);
+        }
+    }
+    return read(data, size, flags);
+}
+
+HRESULT Query::read(void* data, DWORD size, DWORD flags) {
     Device::Guard guard(device_);
+    return answer(data, size, flags);
+}
+
+HRESULT Query::answer(void* data, DWORD size, DWORD flags) {
     if (overflow_ || open_ || (!data && size) ||
         (data && size != sizeof(DWORD)) || (flags & ~DWORD(D3DGETDATA_FLUSH)))
         return D3DERR_INVALIDCALL;
@@ -2735,6 +2937,7 @@ HRESULT Device::CreateStateBlock(D3DSTATEBLOCKTYPE type,
     try {
         auto* b = new StateBlock(this);
         block.Attach(b);
+        b->whole = all;
         auto& r = b->record();
         // Predefine the keys only. Capture and Apply also handle the
         // internal lifetime of the bound objects, as for recorded blocks.
@@ -2921,23 +3124,49 @@ HRESULT STDMETHODCALLTYPE StateBlock::GetDevice(IDirect3DDevice9** out) {
     if (out == nullptr) {
         return D3DERR_INVALIDCALL;
     }
-    *out = device_;
+    *out = device_->shown();
     device_->AddRef();
     return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE StateBlock::Apply() {
+    if (CallQueue* const queue = device_->queue()) {
+        if (front_recording(*device_)) {
+            return device_->apply_record(record_); // refused, as before
+        }
+        (void)queue->push(
+            [this](void*, std::byte*) { (void)device_->apply_record(record_); },
+            0);
+        front_applied(*device_, seen_.get());
+        return D3D_OK;
+    }
     return device_->apply_record(record_);
 }
 
 HRESULT STDMETHODCALLTYPE StateBlock::Capture() {
+    if (CallQueue* const queue = device_->queue()) {
+        if (front_recording(*device_)) {
+            return device_->capture_record(record_); // refused, as before
+        }
+        (void)queue->push(
+            [this](void*, std::byte*) {
+                (void)device_->capture_record(record_);
+            },
+            0);
+        if (whole) {
+            seen_ = front_captured(*device_);
+        }
+        return D3D_OK;
+    }
     return device_->capture_record(record_);
 }
 
 HRESULT Device::apply_record(const StateRecord& r) {
     Guard guard(this);
-    // Through the Set methods: the dirty marks follow, and a block applied
-    // while another is recorded is recorded into it, as in D3D9.
+    if (recording_ != nullptr) {
+        return D3DERR_INVALIDCALL; // D3D9: not while a block is recorded
+    }
+    // Through the Set methods: the dirty marks follow.
     for (const auto& [state, value] : r.render) {
         SetRenderState(static_cast<D3DRENDERSTATETYPE>(state), value);
     }
@@ -3241,11 +3470,22 @@ HRESULT TextureBase<I>::level_desc(UINT level, D3DSURFACE_DESC* desc) const {
 template <class I, class Desc>
 HRESULT STDMETHODCALLTYPE Buffer<I, Desc>::Lock(UINT offset, UINT size,
                                                 void** out, DWORD flags) {
-    Device::Guard guard(this->device_);
+    if (out != nullptr && this->device_->queue() != nullptr) {
+        if (std::byte* const bits = data_->front_lock(offset, size, flags)) {
+            *out = bits;
+            return D3D_OK;
+        }
+    }
+    Device::Guard guard(this->device_, true, data_->lock_name());
     if (out == nullptr) {
         return D3DERR_INVALIDCALL;
     }
     *out = nullptr;
+    if (data_->front_locked() && !data_->dynamic()) {
+        return this->device_->resource_refusal(
+            "buffer lock", {D3DERR_INVALIDCALL, res::refusal::kLockNested,
+                            D3DERR_INVALIDCALL});
+    }
     auto locked = data_->lock(offset, size, flags);
     if (!locked) {
         return this->device_->resource_refusal("buffer lock", locked.error());
@@ -3258,8 +3498,43 @@ HRESULT STDMETHODCALLTYPE Buffer<I, Desc>::Lock(UINT offset, UINT size,
 
 template <class I, class Desc>
 HRESULT STDMETHODCALLTYPE Buffer<I, Desc>::Unlock() {
+    if (CallQueue* const queue = this->device_->queue();
+        queue != nullptr && data_->front_locked()) {
+        if (const auto range = data_->front_range(); range.data != nullptr) {
+            if (range.write) {
+                std::byte* const at = queue->push(
+                    [this, offset = range.offset,
+                     size = range.size](void*, std::byte* data) {
+                        raw_cache.invalidate();
+                        if (auto stored =
+                                data_->front_store(offset, size, data);
+                            !stored) {
+                            (void)this->device_->resource_refusal(
+                                "buffer unlock", stored.error());
+                        }
+                    },
+                    range.size);
+                std::memcpy(at, range.data, range.size);
+            }
+            (void)data_->front_unlock();
+        } else if (const auto block = data_->front_unlock()) {
+            (void)queue->push(
+                [this, block = *block](void*, std::byte*) {
+                    data_->adopt(block);
+                    raw_cache.invalidate();
+                },
+                0);
+        } else {
+            (void)queue->push(
+                [this](void*, std::byte*) { raw_cache.invalidate(); }, 0);
+        }
+        return D3D_OK;
+    }
     Device::Guard guard(this->device_);
     auto unlocked = data_->unlock();
+    if (unlocked && this->device_->queue() != nullptr) {
+        data_->front_follow();
+    }
     if (!unlocked) {
         return this->device_->resource_refusal("buffer unlock",
                                                unlocked.error());
@@ -3273,7 +3548,7 @@ HRESULT STDMETHODCALLTYPE Buffer<I, Desc>::Unlock() {
 HRESULT STDMETHODCALLTYPE SwapChain::Present(const RECT* source,
                                              const RECT* dest, HWND window,
                                              const RGNDATA* dirty, DWORD) {
-    return device_->present_frame(source, dest, window, dirty);
+    return device_->shown()->Present(source, dest, window, dirty);
 }
 HRESULT STDMETHODCALLTYPE SwapChain::GetFrontBufferData(IDirect3DSurface9*) {
     device_->refuse("GetFrontBufferData");
@@ -3282,7 +3557,7 @@ HRESULT STDMETHODCALLTYPE SwapChain::GetFrontBufferData(IDirect3DSurface9*) {
 HRESULT STDMETHODCALLTYPE SwapChain::GetBackBuffer(UINT index,
                                                    D3DBACKBUFFER_TYPE type,
                                                    IDirect3DSurface9** out) {
-    return device_->GetBackBuffer(0, index, type, out);
+    return device_->shown()->GetBackBuffer(0, index, type, out);
 }
 HRESULT STDMETHODCALLTYPE SwapChain::GetRasterStatus(D3DRASTER_STATUS* status) {
     return device_->GetRasterStatus(0, status);
@@ -3294,7 +3569,7 @@ HRESULT STDMETHODCALLTYPE SwapChain::GetDevice(IDirect3DDevice9** out) {
     if (out == nullptr) {
         return D3DERR_INVALIDCALL;
     }
-    *out = device_;
+    *out = device_->shown();
     device_->AddRef();
     return D3D_OK;
 }
@@ -3319,7 +3594,7 @@ HRESULT STDMETHODCALLTYPE Device::QueryInterface(REFIID riid, void** out) {
         return S_OK;
     }
     if (riid == IID_IUnknown || riid == IID_IDirect3DDevice9) {
-        *out = static_cast<IDirect3DDevice9*>(this);
+        *out = shown(); // never the device behind the queue
         AddRef();
         return S_OK;
     }
@@ -3538,6 +3813,7 @@ bool Device::initialize(D3DPRESENT_PARAMETERS& p, std::string& reason) {
         // The game opens the same three static buffers at each
         // frame, for a few vertices.
         policy.kept_buffer_bytes = 64ULL << 20;
+        policy.front_copy_bytes = 16ULL << 20;
         auto resources = res::ResourceManager::create(*core_, *port_, policy);
         if (!resources) {
             reason = "resources " + core::describe(resources.error());
@@ -3637,6 +3913,7 @@ bool Device::initialize(D3DPRESENT_PARAMETERS& p, std::string& reason) {
     sc.height = p.BackBufferHeight;
     sc.format = DXGI_FORMAT_B8G8R8A8_UNORM;
     sc.max_latency = std::max<std::uint32_t>(1, options_.max_frame_latency);
+    sc.buffer_count = options_.swap_buffers;
     sc.allow_tearing = true;
     auto swap = core::DirectSwapChain::create(*core_, window_, sc);
     if (!swap) {
@@ -3674,7 +3951,7 @@ bool Device::create_backbuffers(std::string& reason) {
         reason = "back buffer format";
         return false;
     }
-    for (UINT i = 0; i < core::DirectSwapChain::kBufferCount; ++i) {
+    for (UINT i = 0; i < swap_->buffer_count(); ++i) {
         auto image = back_[i] ? back_[i] : std::make_shared<Image>();
         image->swap_buffer = swap_->buffer(i);
         image->swap_state = D3D12_RESOURCE_STATE_PRESENT;
@@ -3731,6 +4008,13 @@ bool Device::create_auto_depth(std::string& reason) {
 }
 
 Device::~Device() {
+    // Every queued call runs, the last releases included, and the thread
+    // ends; what follows is on this thread alone. Drained first: a queued
+    // presentation still names the queue.
+    if (queue_) {
+        (void)queue_->drain();
+        queue_.reset();
+    }
     if (core_) {
         if (list_ != nullptr) {
             (void)flush(true);
@@ -4185,10 +4469,51 @@ Device::upload_alloc(std::uint64_t size, std::uint64_t alignment,
     return *span;
 }
 
+void Device::present_queued() {
+    PresentOutcome outcome;
+    try {
+        Guard guard(this, false);
+        (void)present_locked(nullptr, nullptr, nullptr, nullptr, outcome);
+    } catch (...) {
+        outcome = {}; // counted below all the same: the game waits for it
+    }
+    if (outcome.shown) {
+        if (outcome.first) {
+            first_shown_.store(true, std::memory_order_relaxed);
+        }
+        frames_shown_.fetch_add(1, std::memory_order_release);
+    }
+    present_ticks_[frames_done_.load() % present_ticks_.size()] =
+        last_present_.load();
+    frames_done_.fetch_add(1, std::memory_order_seq_cst);
+    queue_->notify();
+}
+
+// `from`: the name of the method alone. A std::source_location would put the
+// path of this file, so a folder of the builder, in the DLL.
+void Device::settle(const char* from) {
+    if (queue_->on_consumer() || queue_->idle()) {
+        return;
+    }
+    LARGE_INTEGER start{}, end{};
+    QueryPerformanceCounter(&start);
+    (void)queue_->drain();
+    QueryPerformanceCounter(&end);
+    settle_ticks_ += end.QuadPart - start.QuadPart;
+    try {
+        auto& one = settles_[from];
+        ++one.count;
+        one.ticks += end.QuadPart - start.QuadPart;
+        ++stats_.thread_waits;
+    } catch (const std::bad_alloc&) {
+        return; // one wait less in the journal
+    }
+}
+
 HRESULT Device::present_frame(const RECT* source, const RECT* dest, HWND window,
                               const RGNDATA* dirty) {
     PresentOutcome outcome;
-    if (options_.overlay)
+    if (options_.overlay && !queue_)
         options_.overlay(window_, last_present_, options_.context);
     HRESULT result = D3D_OK;
     {
@@ -4237,7 +4562,7 @@ HRESULT Device::present_locked(const RECT* source, const RECT* dest,
     // graphics work lies between the frame deadline and the DXGI entry.
     LARGE_INTEGER start{}, entry{}, returned{};
     QueryPerformanceCounter(&start);
-    if (options_.pace)
+    if (options_.pace && !queue_) // else the front already did
         options_.pace(window_, options_.context);
     QueryPerformanceCounter(&entry);
     auto presented = swap_->present(sync_interval_);
@@ -4345,6 +4670,12 @@ void Device::log_readbacks() {
     text += std::format(" kept_buffers={} kept_kib={}",
                         resources_->stats().buffers_kept,
                         resources_->stats().buffer_bytes_kept >> 10);
+    if (queue_) {
+        text += std::format(" front_buffers={} front_kib={} front_writes={}",
+                            resources_->stats().front_copies,
+                            resources_->stats().front_bytes >> 10,
+                            resources_->stats().front_writes);
+    }
     log("d3d12-direct-readbacks", text);
     if (!pso_cache_ || !options_.warm_pipelines || warm_logged_) {
         return;
@@ -4495,8 +4826,21 @@ void Device::finish_capture(std::uint64_t fence) {
 
 void Device::census_frame(double interval_us) {
     auto& c = *census_;
-    c.timer.collect(core_->completed(),
-                    [&c](double us) { c.block.add_gpu(us); });
+    double gpu_us = 0.0; // of the frames ended since the last presentation
+    c.timer.collect(core_->completed(), [&](double us) {
+        c.block.add_gpu(us);
+        gpu_us += us;
+    });
+    if (options_.trace_frames) {
+        // Interval, DXGI call, wait for a place, frame cap, GPU, draws.
+        c.trace += std::format(
+            " {:.0f}/{:.0f}/{:.0f}/{:.0f}/{:.0f}/{}", interval_us, c.parts.dxgi,
+            c.parts.latency, c.parts.cap, gpu_us, stats_.draws - c.frame_draws);
+        if (++c.traced == 8) {
+            log("d3d12-direct-frames", std::exchange(c.trace, {}));
+            c.traced = 0;
+        }
+    }
     const auto frequency = c.frequency;
     const auto ticks = stats_.method_ticks - c.frame_ticks;
     c.frame_ticks = stats_.method_ticks;
@@ -4541,11 +4885,11 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT* source, const RECT* dest,
 
 HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS* p) {
     if (options_.before_reset != nullptr) {
-        options_.before_reset(this, options_.context);
+        options_.before_reset(shown(), options_.context);
     }
     const HRESULT result = reset_device(p);
     if (SUCCEEDED(result) && options_.after_reset != nullptr) {
-        options_.after_reset(this, options_.context);
+        options_.after_reset(shown(), options_.context);
     }
     return result;
 }
@@ -5913,10 +6257,9 @@ HRESULT STDMETHODCALLTYPE Device::SetFVF(DWORD fvf) {
             refuse("SetFVF", converted.error());
             return D3DERR_INVALIDCALL;
         }
-        auto* decl =
-            new Declaration(this, std::move(*d3d9), std::move(*converted));
+        auto* decl = new Declaration(this, std::move(*d3d9),
+                                     std::move(*converted), Object::Internal{});
         decl->bind();
-        decl->release();
         it = fvf_declarations_.emplace(fvf, decl).first;
     }
     if (declaration_ != it->second) {
@@ -6312,34 +6655,31 @@ std::shared_ptr<res::Buffer> Device::raw_stream(VertexBuffer& vb, UINT offset,
     const std::byte* src = nullptr;
     if (gpu && !cache.snapshot.empty()) {
         src = cache.snapshot.data();
+    } else if (!gpu) {
+        src = data.contents(); // no lock: the application's thread has its own
     } else {
         const auto before = resources_->stats().readbacks;
         auto locked = data.lock(0, 0, D3DLOCK_READONLY);
         if (!locked)
             return {};
         stats_.raw_readbacks += resources_->stats().readbacks - before;
-        src = *locked;
-        if (gpu) {
-            try {
-                cache.snapshot.assign(src, src + data.desc().bytes);
-            } catch (...) {
-                (void)data.unlock();
-                throw;
-            }
-            if (!data.unlock()) {
-                cache.snapshot.clear();
-                return {};
-            }
-            src = cache.snapshot.data();
+        try {
+            cache.snapshot.assign(*locked, *locked + data.desc().bytes);
+        } catch (...) {
+            (void)data.unlock();
+            throw;
         }
+        if (!data.unlock()) {
+            cache.snapshot.clear();
+            return {};
+        }
+        src = cache.snapshot.data();
     }
     using Row = Converted::Row;
     for (size_t i = 0; i < bytes / sizeof(Row); ++i) {
         const auto row = convert_vertex_value(src + offset + i * stride, type);
         std::memcpy(*target + i * sizeof(Row), row.data(), sizeof(Row));
     }
-    if (!gpu && !data.unlock())
-        return {};
     if (!(*output)->unlock())
         return {};
     entries.push_back({offset, stride, type, std::move(*output)});
@@ -6583,11 +6923,12 @@ std::expected<void, std::string> Device::prepare_draw(const DrawShape& shape,
         } else {
             std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
             D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-            core::fill_pipeline_desc(key.state, root_.object.Get(),
-                                     vp.dxil[static_cast<std::size_t>(vv)],
+            core::fill_pipeline_desc(
+                key.state, root_.object.Get(),
+                vp.dxil[static_cast<std::size_t>(vv)],
                 shadows ? pp.shadow_dxil.at(shadow_key)
                         : pp.dxil[static_cast<std::size_t>(pv)],
-                                     elements, desc);
+                elements, desc);
             if (sprite)
                 desc.GS = {sprite_.data(), sprite_.size()};
             ComPtr<ID3D12PipelineState> created;
@@ -7200,6 +7541,8 @@ HRESULT STDMETHODCALLTYPE Device::DrawIndexedPrimitiveUP(
 // ---------------------------------------------------------------------------
 // Our IDirect3D9
 
+#include "threaded_device.inc"
+
 class Direct3D9 final : public IDirect3D9 {
   public:
     Direct3D9(IDirect3D9* inner, DirectOptions options)
@@ -7339,7 +7682,14 @@ HRESULT create_direct_device(IDirect3D9* factory, UINT adapter, D3DDEVTYPE type,
             "{}x{} interval {} behavior 0x{:08x}", p.BackBufferWidth,
             p.BackBufferHeight, p.PresentationInterval, behavior);
         *parameters = p;
-        *output = device.release();
+        const bool threaded = device->start_rendering_thread();
+        Device* const made = device.release();
+        *output = made->shown();
+        if (options.log != nullptr && options.render_thread) {
+            options.log("d3d12-direct-rendering-thread",
+                        threaded ? "on" : "off (one thread as before)",
+                        options.log_context);
+        }
         if (options.log != nullptr) {
             options.log("d3d12-direct-created", created.c_str(),
                         options.log_context);
@@ -7383,6 +7733,7 @@ bool direct_device_stats(IDirect3DDevice9* device, DirectStats& stats) {
     }
     Device::Guard guard(d);
     stats = d->stats();
+    stats.front_writes = d->front_writes();
     return true;
 }
 
