@@ -86,7 +86,9 @@ Keeping progress does not move it to your regular game. A small uninstaller copy
 
 ## 6. If the game does not start
 
-- Check that you selected your original PC game folder with the unmodified 1.66 A executable.
+- Check that you selected your original PC game folder with the unmodified 1.66 A executable. Its `TestDriveUnlimited.exe` is 16,797,696 bytes. Repacks and mod packs such as Platinum use a different file, and the launcher refuses them.
+- If the launcher names missing DLL files, add them to your game folder from your original installation. The next launch copies them.
+- If the game says "Could not write license data!", check that you have version 0.1.3 or later. If the message comes back, report it with a test report (section 7).
 - If the game is already running, close it before you try **Play** again.
 - If the launcher cannot find a location, check for 13 GB free on a local drive (the game copy itself uses about 8 GB). The preview needs a short folder path on a fixed drive, without spaces or accents. Leave your original game folder where it is.
 - If Windows blocks the launcher, see section 1. If the launcher reports that Direct2D is unavailable, check your Windows display drivers.

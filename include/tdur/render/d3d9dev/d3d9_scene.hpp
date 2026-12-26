@@ -68,7 +68,8 @@ blit_constants(const RECT& source, std::uint32_t width, std::uint32_t height);
 
 // HLSL of the drawn StretchRect (vs_5_0 and ps_5_0, compiled by the
 // D3DCompile of the system at the first use; root signature: one table of
-// one view, four root constants, two static samplers).
+// one view, five root constants, two static samplers). The last constant is
+// the exponent of the gamma ramp, 1 except for the draw of the presentation.
 extern const char kBlitHlsl[];
 
 // Census of blocks of frames: one line per block of

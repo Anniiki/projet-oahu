@@ -1,10 +1,10 @@
-# Projet Oʻahu | Player FAQ (0.1.2)
+# Projet Oʻahu | Player FAQ (0.1.3)
 
 Use this FAQ with the [Player Guide](PLAYER-GUIDE.md) for the controller preview. We checked preparing, playing and removing separately with test tools, not yet with the launcher's own buttons in one run.
 
 ## 1. I only extracted ProjetOahu.exe. Why won’t it start?
 
-Extract the **whole archive** into a new folder outside your game. Keep the files together and run `ProjetOahu.exe` from there. You need your own unmodified PC copy of Test Drive Unlimited 1.66 A, x64 Windows and 13 GB free on a local drive (the game copy itself uses about 8 GB).
+Extract the **whole archive** into a new folder outside your game. Keep the files together and run `ProjetOahu.exe` from there. You need your own unmodified PC copy of Test Drive Unlimited 1.66 A, 64-bit Windows and 13 GB free on a local drive (the game copy itself uses about 8 GB).
 
 The project drew the Xbox and PlayStation button icons. Their tables use texture names, dimensions and hashes read from the game. The icons contain no pixels from the game.
 
@@ -61,5 +61,5 @@ Remove names and personal paths from anything you share. A crash file can includ
 ## 6. Which problems are still open?
 
 - In an earlier test on one PC, the game crashed when starting a new game after creating a profile. A similar crash had occurred without the mod. We could not determine the cause at the time. It did not happen in our new game with release 0.1.0. Tell us if you were creating a profile or loading one.
-- We still need to check PlayStation controllers and switching controllers in the game. Steering wheels and force feedback are new in this release, and no real wheel has been tried yet.
+- We still need to check PlayStation controllers and switching controllers in the game. No real steering wheel has been tried yet, only a simulated one.
 - If the map gets stuck loading or traffic stutters, say which one you saw and whether the rest of the picture kept moving. There is no confirmed general fix for traffic stutter in this release.

@@ -19,6 +19,7 @@
 #include <objbase.h>
 
 #include <d2d1.h>
+#include <dwmapi.h>
 #include <dwrite.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -426,6 +427,7 @@ class LauncherWindow {
     void finish_game_folder_search();
     void show_game_folder(std::string_view refused_fr = {},
                           std::string_view refused_en = {});
+    void show_game_folder_row();
     std::size_t read_game_languages();
     std::optional<std::filesystem::path> ask_game_folder();
     void measure_screen();
@@ -455,6 +457,8 @@ class LauncherWindow {
     std::optional<std::filesystem::path> game_folder_;
     GameFolderSource game_folder_source_ = GameFolderSource::none;
     std::string game_folder_fr_;
+    bool folder_refused_ = false;
+    bool folder_incomplete_ = false;
     std::string game_folder_en_;
     std::thread search_worker_;
     std::optional<GameFolderSearch> search_result_; // under mutex_
@@ -727,7 +731,9 @@ void LauncherWindow::draw_row(const Row& row, std::size_t index, float left,
     if (focused)
         ring(rect, kAccent, 2.0f, kRound);
     if (row.kind != RowKind::option) {
-        const bool wraps = row.kind == RowKind::text;
+        // A refused game folder says why on several lines.
+        const bool wraps =
+            row.kind == RowKind::text || height > 1.5f * kRowHeight;
         draw_text(row.label.in(language),
                   wraps ? body_format_.Get() : label_format_.Get(),
                   {left + 18, top + 17, right - 18, top + height - 4},
@@ -1533,6 +1539,9 @@ HRESULT LauncherWindow::draw_frame() {
             height = 2.4f * kRowHeight; // its links stay in view below
         else if (rows[i].kind == RowKind::text)
             height = std::max(kRowHeight, visible);
+        else if (rows[i].kind == RowKind::game_folder &&
+                 (folder_refused_ || folder_incomplete_))
+            height = 2.4f * kRowHeight;
         if (i == state_.focus)
             focus_top = total;
         heights.push_back(height);
@@ -2150,6 +2159,19 @@ void LauncherWindow::start_session() {
     invalidate();
 }
 
+// The gameplay page, on the row that says what is wrong with the folder and
+// lets the player choose again.
+void LauncherWindow::show_game_folder_row() {
+    state_.page = Page::gameplay;
+    const auto rows = rows_of(state_);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].kind == RowKind::game_folder)
+            state_.focus = i;
+    }
+    state_.rail_focus = false;
+    invalidate();
+}
+
 // The player mode prepares the game copy and the profile, with its own
 // progress window; the launcher waits, then asks the player again.
 void LauncherWindow::start_prepare() {
@@ -2164,6 +2186,16 @@ void LauncherWindow::start_prepare() {
         if (ask_game_folder()) {
             find_local_choices();
             game = game_folder_;
+            if (folder_incomplete_) {
+                // Read once before the long copy; the next Play goes on.
+                ask_game_folder_next_ = false;
+                show_game_folder_row();
+                return;
+            }
+        } else if (folder_refused_) {
+            // Asking once more without a word would leave the player guessing.
+            show_game_folder_row();
+            return;
         } else if (ask_game_folder_next_) {
             game.reset();
         }
@@ -2569,10 +2601,24 @@ void LauncherWindow::show_game_folder(std::string_view refused_fr,
                                       std::string_view refused_en) {
     std::string fr;
     std::string en;
+    folder_incomplete_ = false;
     if (game_folder_) {
         const auto path = narrow(game_folder_->wstring());
         fr = "Dossier du jeu : " + path + " (changer)";
         en = "Game folder: " + path + " (change)";
+        std::string missing;
+        for (const auto& name : missing_companions(*game_folder_))
+            missing += (missing.empty() ? "" : ", ") + name;
+        folder_incomplete_ = !missing.empty();
+        if (folder_incomplete_) {
+            // The program alone, copied into another installation, does not
+            // start: said before the game is prepared.
+            fr += ". Installation incomplète, il manque " + missing +
+                  " : le jeu pourrait ne pas démarrer.";
+            en += ". Incomplete installation, missing " + missing +
+                  ": the game may not start.";
+            log("game folder incomplete: " + missing);
+        }
     } else if (searching_) {
         fr = "Recherche du dossier du jeu...";
         en = "Looking for the game folder...";
@@ -2584,6 +2630,7 @@ void LauncherWindow::show_game_folder(std::string_view refused_fr,
         en = "Game folder not found: choose it";
     }
     // A refused choice says why, before the folder still in use.
+    folder_refused_ = !refused_fr.empty();
     game_folder_fr_ =
         refused_fr.empty()
             ? fr
@@ -2601,6 +2648,8 @@ void LauncherWindow::show_game_folder(std::string_view refused_fr,
 // gameplay page; the folder chosen is kept in etat\, never written in the
 // game's registry.
 std::optional<std::filesystem::path> LauncherWindow::ask_game_folder() {
+    if (folder_refused_)
+        show_game_folder(); // the earlier refusal is over
     std::optional<std::filesystem::path> chosen;
     const HRESULT initialized = CoInitializeEx(
         nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -2642,6 +2691,7 @@ std::optional<std::filesystem::path> LauncherWindow::ask_game_folder() {
     std::string_view fr;
     std::string_view en;
     std::string error;
+    OtherProgram other;
     if (!is_game_folder_path(*chosen)) {
         fr = "n'est pas sur un disque local";
         en = "is not on a local disk";
@@ -2651,6 +2701,11 @@ std::optional<std::filesystem::path> LauncherWindow::ask_game_folder() {
     } else if (!holds_game(*chosen)) {
         fr = "ne contient pas Test Drive Unlimited";
         en = "does not hold Test Drive Unlimited";
+    } else if (!holds_audited_game(*chosen)) {
+        // The player mode would refuse it at the start: said now, with why.
+        other = other_program_text(game_program_size(*chosen));
+        fr = other.fr;
+        en = other.en;
     } else if (!keep_game_folder(context_.root, *chosen, true, error)) {
         fr = "n'a pas pu être gardé";
         en = "could not be kept";
@@ -3198,6 +3253,24 @@ int LauncherWindow::run() {
     return 0;
 }
 
+// The title bar takes the colour of the page. Windows 10 only knows the dark
+// bar and ignores the rest; a high-contrast theme keeps its own colours.
+void dark_title(HWND window) {
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof(contrast);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast,
+                              0) &&
+        (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0)
+        return;
+    const BOOL dark = TRUE;
+    (void)DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                                sizeof(dark));
+    const COLORREF colour =
+        RGB(kBackground >> 16, (kBackground >> 8) & 0xFF, kBackground & 0xFF);
+    (void)DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &colour,
+                                sizeof(colour));
+}
+
 // The window itself, with the controller polled; false when it cannot open.
 bool LauncherWindow::open_window(const std::wstring& class_name) {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -3223,6 +3296,7 @@ bool LauncherWindow::open_window(const std::wstring& class_name) {
                     nullptr, instance, this);
     if (hwnd_ == nullptr)
         return false;
+    dark_title(hwnd_);
     ShowWindow(hwnd_, SW_SHOWNORMAL);
     UpdateWindow(hwnd_);
     SetTimer(hwnd_, kPadTimer, 16, nullptr);
@@ -3311,6 +3385,12 @@ bool LauncherWindow::render_to_png(const PreviewRequest& request,
     declare_launcher_capabilities();
     last_session_fr_ = request.last_session.fr;
     last_session_en_ = request.last_session.en;
+    if (!request.game_folder.empty()) {
+        game_folder_ = request.game_folder;
+        show_game_folder();
+    }
+    if (!request.folder_refused.fr.empty())
+        show_game_folder(request.folder_refused.fr, request.folder_refused.en);
     state_.last_session = {last_session_fr_, last_session_en_};
     if (!create_resources()) {
         error = "Direct2D or DirectWrite unavailable";

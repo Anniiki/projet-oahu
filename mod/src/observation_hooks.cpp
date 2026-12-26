@@ -290,6 +290,15 @@ bool NativePath(const OBJECT_ATTRIBUTES& attributes,
         reason = "relative-name-without-root";
         return false;
     }
+    // \DosDevices is the older name of \??: the same files, the same rules.
+    constexpr std::wstring_view older = L"\\DosDevices\\";
+    if (count > older.size() &&
+        CompareStringOrdinal(name.data(), int(older.size()), older.data(),
+                             int(older.size()), TRUE) == CSTR_EQUAL) {
+        std::wmemmove(name.data() + 4, name.data() + older.size(),
+                      count - older.size() + 1);
+        std::wmemcpy(name.data(), L"\\??\\", 4);
+    }
     if (std::wcsncmp(name.data(), L"\\??\\", 4) == 0) {
         // Only \??\X:\ designates a file path. Any other DOS device form
         // (device, Global\, pipe\, UNC\, Volume{...}, GLOBALROOT, bare X: or
@@ -503,6 +512,27 @@ NTSTATUS NTAPI ObserveNativeCreateFile(
     std::wcscat(absolute.data(), canonical.data());
     if (trailing_separator) {
         std::wcscat(absolute.data(), L"\\");
+    } else {
+        // Win32 drops the spaces and dots that end a name, the native open
+        // keeps them: another file would be opened without them.
+        const std::wstring_view asked(windowsPath.data());
+        const auto end = asked.find_last_not_of(L" .");
+        const auto used = std::wcslen(absolute.data());
+        if (end != std::wstring_view::npos && asked[end] != L'\\' &&
+            asked[end] != L'/' && end + 1 < asked.size()) {
+            // Never the shortened name when the one asked for does not fit.
+            if (used + asked.size() - end > absolute.size()) {
+                constexpr auto invalid = static_cast<NTSTATUS>(0xC0000033UL);
+                if (handle)
+                    *handle = nullptr;
+                if (status) {
+                    status->Status = invalid;
+                    status->Information = 0;
+                }
+                return invalid;
+            }
+            std::wcscat(absolute.data(), windowsPath.data() + end + 1);
+        }
     }
     UNICODE_STRING name{};
     name.Buffer = absolute.data();

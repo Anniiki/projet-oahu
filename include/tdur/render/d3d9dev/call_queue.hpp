@@ -113,6 +113,8 @@ class CallQueue {
     // Producer. Positions only grow; they wrap with their type.
     std::size_t write_ = 0;
     std::size_t published_local_ = 0;
+    std::size_t read_seen_ = 0; // last read_ looked at: rarely, its line is
+                                // the consumer's
     std::uint64_t calls_ = 0;
     std::uint64_t bytes_ = 0;
     std::uint64_t full_ = 0;

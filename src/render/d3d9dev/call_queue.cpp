@@ -88,7 +88,10 @@ std::byte* CallQueue::reserve(std::size_t size) {
         skipped = capacity_ - offset;
     }
     const std::size_t end = write_ + skipped + size;
-    if (end - read_.load(std::memory_order_acquire) > capacity_) {
+    if (end - read_seen_ > capacity_) {
+        read_seen_ = read_.load(std::memory_order_acquire);
+    }
+    if (end - read_seen_ > capacity_) {
         publish();
         ++full_;
         wait_until([&] {

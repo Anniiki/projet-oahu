@@ -73,6 +73,9 @@ struct PreviewRequest {
     OwnedText trial_welcome;
     OwnedText trial_stage;
     OwnedText last_session;
+    // The gameplay page: why the folder just chosen is refused.
+    OwnedText folder_refused;
+    std::filesystem::path game_folder;
     // The home page: the games played, seen at now_ms (0: now, UTC).
     PlayHistory history;
     std::uint64_t now_ms = 0;

@@ -7,6 +7,7 @@
 #include "tdur/render/d3d9res/resources.hpp"
 #include "tdur/render/d3d9sm2/sm2_hlsl.hpp"
 #include "tdur/render/d3d9sm2/sm2_program.hpp"
+#include "tdur/render/gamma_ramp.hpp"
 
 #include <d3dcompiler.h>
 
@@ -443,7 +444,7 @@ class DescriptorPool {
 std::string hr_text(HRESULT hr);
 
 // Pipelines of the drawn StretchRect: one root signature (a table
-// of one view, four root constants, nearest and bilinear static samplers),
+// of one view, five root constants, nearest and bilinear static samplers),
 // programs compiled once by the D3DCompile of the system (vs_5_0, ps_5_0, as
 // the display backend of the mod does), one pipeline per target format and
 // filter. Blending, depth and culling off: D3D9 ignores the render states.
@@ -460,7 +461,7 @@ class BlitPipelines {
         parameters[0].DescriptorTable = {1, &range};
         parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        parameters[1].Constants = {0, 0, 4};
+        parameters[1].Constants = {0, 0, 5};
         std::array<D3D12_STATIC_SAMPLER_DESC, 2> samplers{};
         for (UINT i = 0; i < 2; ++i) {
             auto& s = samplers[i];
@@ -1491,7 +1492,7 @@ class Device final : public IDirect3DDevice9 {
               mutex(d->multithreaded_ ? &d->mutex_ : nullptr) {
             // Any method outside the rendering thread first lets
             // the queued calls end; the ones worth it are queued instead.
-            if (d->queue_) {
+            if (d->queue_ && !d->queue_->on_consumer()) {
                 d->settle(from);
             }
             if (mutex != nullptr) {
@@ -1649,6 +1650,7 @@ class Device final : public IDirect3DDevice9 {
     }
     UINT STDMETHODCALLTYPE GetNumberOfSwapChains() override { return 1; }
     HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* parameters) override;
+    HRESULT check_reset(D3DPRESENT_PARAMETERS* parameters);
     HRESULT reset_device(D3DPRESENT_PARAMETERS* parameters);
     HRESULT STDMETHODCALLTYPE Present(const RECT* source, const RECT* dest,
                                       HWND window,
@@ -1678,8 +1680,7 @@ class Device final : public IDirect3DDevice9 {
                                         const D3DGAMMARAMP* ramp) override {
         Guard guard(this);
         if (ramp != nullptr) {
-            gamma_ = *ramp;
-            refuse("SetGammaRamp ignored");
+            set_gamma(*ramp);
         }
     }
     void STDMETHODCALLTYPE GetGammaRamp(UINT, D3DGAMMARAMP* ramp) override {
@@ -2281,6 +2282,7 @@ class Device final : public IDirect3DDevice9 {
     void present_queued();
     [[nodiscard]] const DirectOptions& options() const { return options_; }
     [[nodiscard]] bool usable() const { return lost_ == Lost::none; }
+    [[nodiscard]] bool recording() const { return recording_ != nullptr; }
 
     // Shared by the device and its swap chain.
     HRESULT present_frame(const RECT* source, const RECT* dest, HWND window,
@@ -2443,7 +2445,7 @@ class Device final : public IDirect3DDevice9 {
                        const char* what);
     HRESULT stretch_draw(Image& si, UINT level, UINT ssub, const RECT& sr,
                          Image& di, UINT dsub, const RECT& dr,
-                         StretchFilter filter);
+                         StretchFilter filter, float gamma = 1.0F);
     std::shared_ptr<Image> blit_temp(D3DFORMAT format, UINT width, UINT height);
     [[nodiscard]] FrameCounters census_totals() const;
     void census_frame(double interval_us);
@@ -2599,7 +2601,18 @@ class Device final : public IDirect3DDevice9 {
     D3DMATERIAL9 material_{};
     std::map<DWORD, D3DLIGHT9> lights_;
     std::map<DWORD, BOOL> light_enabled_;
-    D3DGAMMARAMP gamma_{};
+    // The ramp of the game, neutral at first, and its curve, applied to the
+    // image just before its presentation.
+    void set_gamma(const D3DGAMMARAMP& ramp);
+    static D3DGAMMARAMP neutral_ramp() {
+        D3DGAMMARAMP r{};
+        for (WORD i = 0; i < 256; ++i) {
+            r.red[i] = r.green[i] = r.blue[i] = static_cast<WORD>(i * 257);
+        }
+        return r;
+    }
+    D3DGAMMARAMP gamma_ = neutral_ramp();
+    float gamma_exponent_ = 1.0F;
     BOOL cursor_shown_ = FALSE;
 
     // What the open list already holds: the same binding again is not sent
@@ -2863,7 +2876,7 @@ HRESULT Query::GetData(void* data, DWORD size, DWORD flags) {
                     0);
             }
             queue->publish();
-            return S_FALSE;
+            return device_->usable() ? S_FALSE : D3DERR_DEVICELOST;
         }
         if (!open_ && !overflow_ && device_->usable()) {
             // Ended, and the card is past it: nothing changes this query any
@@ -4513,7 +4526,7 @@ void Device::settle(const char* from) {
 HRESULT Device::present_frame(const RECT* source, const RECT* dest, HWND window,
                               const RGNDATA* dirty) {
     PresentOutcome outcome;
-    if (options_.overlay && !queue_)
+    if (options_.overlay && !queue_ && usable())
         options_.overlay(window_, last_present_, options_.context);
     HRESULT result = D3D_OK;
     {
@@ -4527,6 +4540,22 @@ HRESULT Device::present_frame(const RECT* source, const RECT* dest, HWND window,
         options_.presented(outcome.first, options_.context);
     }
     return result;
+}
+
+void Device::set_gamma(const D3DGAMMARAMP& ramp) {
+    // The game sends its ramp again for every image of its options.
+    if (std::memcmp(&gamma_, &ramp, sizeof(ramp)) == 0) {
+        return;
+    }
+    gamma_ = ramp;
+    const auto exponent = gamma_ramp_exponent(ramp.red, ramp.green, ramp.blue);
+    if (!exponent) {
+        refuse("SetGammaRamp not a power curve");
+    }
+    gamma_exponent_ = exponent.value_or(1.0F);
+    log("d3d12-direct-gamma",
+        std::format("exponent={:.4f} green={},{},{}", gamma_exponent_,
+                    ramp.green[64], ramp.green[128], ramp.green[192]));
 }
 
 HRESULT Device::present_locked(const RECT* source, const RECT* dest,
@@ -4543,6 +4572,15 @@ HRESULT Device::present_locked(const RECT* source, const RECT* dest,
         return D3DERR_DEVICELOST;
     }
     Image& shown = *back_[swap_->current_index()];
+    if (gamma_exponent_ != 1.0F) {
+        const RECT whole{0, 0, static_cast<LONG>(shown.width),
+                         static_cast<LONG>(shown.height)};
+        (void)stretch_draw(shown, 0, 0, whole, shown, 0, whole,
+                           StretchFilter::point, gamma_exponent_);
+        if (list_ == nullptr) {
+            return D3DERR_DEVICELOST;
+        }
+    }
     capture_if_requested(shown);
     (void)transition(shown, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                      D3D12_RESOURCE_STATE_PRESENT);
@@ -4884,6 +4922,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT* source, const RECT* dest,
 }
 
 HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS* p) {
+    // Refused parameters change nothing: the host is not told either.
+    if (const HRESULT checked = check_reset(p); FAILED(checked)) {
+        return checked;
+    }
     if (options_.before_reset != nullptr) {
         options_.before_reset(shown(), options_.context);
     }
@@ -4894,8 +4936,11 @@ HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS* p) {
     return result;
 }
 
-HRESULT Device::reset_device(D3DPRESENT_PARAMETERS* p) {
+HRESULT Device::check_reset(D3DPRESENT_PARAMETERS* p) {
     Guard guard(this);
+    if (lost_ == Lost::removed) {
+        return D3DERR_DEVICELOST; // the D3D12 device does not come back
+    }
     if (p == nullptr) {
         return D3DERR_INVALIDCALL;
     }
@@ -4918,13 +4963,20 @@ HRESULT Device::reset_device(D3DPRESENT_PARAMETERS* p) {
             return D3DERR_INVALIDCALL;
         }
     }
-    if (lost_ == Lost::removed) {
-        return D3DERR_DEVICELOST; // the D3D12 device does not come back
-    }
+    return D3D_OK;
+}
+
+HRESULT Device::reset_device(D3DPRESENT_PARAMETERS* p) {
+    Guard guard(this);
     // The device lets go of every object it holds: a resource the
     // application released is then really gone before the D3D9 rule is
     // checked (no D3DPOOL_DEFAULT resource alive).
     unbind_all();
+    // A state block still being recorded is dropped with what it holds.
+    if (StateBlock* const block = std::exchange(recording_, nullptr)) {
+        block->Release();
+    }
+    last_present_ = 0;
     if (list_ != nullptr) {
         (void)flush(true);
     }
@@ -5628,7 +5680,7 @@ HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9* source,
 
 HRESULT Device::stretch_draw(Image& si, UINT level, UINT ssub, const RECT& sr,
                              Image& di, UINT dsub, const RECT& dr,
-                             StretchFilter filter) {
+                             StretchFilter filter, float gamma) {
     if ((di.usage & D3DUSAGE_RENDERTARGET) == 0) {
         refuse("StretchRect destination not a render target");
         return D3DERR_INVALIDCALL;
@@ -5717,13 +5769,13 @@ HRESULT Device::stretch_draw(Image& si, UINT level, UINT ssub, const RECT& sr,
     barriers_now();
     const auto c =
         blit_constants(rect, sampled->level_width(0), sampled->level_height(0));
-    const float constants[4] = {c.u0, c.v0, c.du, c.dv};
+    const float constants[5] = {c.u0, c.v0, c.du, c.dv, gamma};
     list_->SetGraphicsRootSignature(blit_->root());
     list_->SetPipelineState(pso);
     list_->SetGraphicsRootDescriptorTable(
         0, {gpu_srv_heap_->GetGPUDescriptorHandleForHeapStart().ptr +
             *slot * srv_increment_});
-    list_->SetGraphicsRoot32BitConstants(1, 4, constants, 0);
+    list_->SetGraphicsRoot32BitConstants(1, 5, constants, 0);
     list_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     const D3D12_VIEWPORT viewport{static_cast<float>(dr.left),
                                   static_cast<float>(dr.top),

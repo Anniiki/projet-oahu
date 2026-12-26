@@ -4,6 +4,7 @@
 
 #include "ui_window.hpp"
 
+#include "tdur/launcher/game_folder.hpp"
 #include "tdur/launcher/game_log.hpp"
 
 #include <windows.h>
@@ -124,6 +125,27 @@ int run(int argc, wchar_t** argv) {
         failures += write_preview(
             context, played,
             out / (french ? "home-small-fr.png" : "home-small-en.png"));
+        written += 2;
+    }
+    // The gameplay page after a folder with a modified game was chosen.
+    for (const auto language : {Language::french, Language::english}) {
+        PreviewRequest refused;
+        refused.page = Page::gameplay;
+        refused.language = language;
+        refused.update.phase = UpdatePhase::up_to_date;
+        refused.update.installed = "0.3.0";
+        const auto other = other_program_text(12263424);
+        refused.folder_refused = {other.fr, other.en};
+        failures += write_preview(context, refused,
+                                  out / (language == Language::french
+                                             ? "gameplay-refused-fr.png"
+                                             : "gameplay-refused-en.png"));
+        refused.folder_refused = {};
+        refused.game_folder = L"C:\\Games\\Test Drive Unlimited";
+        failures += write_preview(context, refused,
+                                  out / (language == Language::french
+                                             ? "gameplay-incomplete-fr.png"
+                                             : "gameplay-incomplete-en.png"));
         written += 2;
     }
     // The wheel page: the assistant, then the commands of a wheel set up.

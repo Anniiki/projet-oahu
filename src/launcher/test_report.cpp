@@ -260,15 +260,47 @@ std::string shareable_measure(std::string_view text) {
     return out;
 }
 
+namespace {
+
+std::string game_line(const PlayedSession& game) {
+    std::string out = game.name + ": " + game_end_text(game.end, false);
+    if (!game.reason.empty())
+        out += ", " + game.reason;
+    if (game.exit_code != 0)
+        out += std::format(", exit code 0x{:08X}", game.exit_code);
+    if (game.crash_file)
+        out += ", crash file kept on the player's computer";
+    return out;
+}
+
+// The trouble of a game, its wheel and one line per minute played: the latest
+// ones, each kind up to its own limit.
+GameLog game_trouble(const fs::path& root, const PlayedSession& game,
+                     std::size_t limit) {
+    GameLog trouble;
+    std::string error;
+    const auto log = read_game_log(root, game, error);
+    if (!log) {
+        trouble.lines.push_back({0, "[" + game_log_missing(error) + "]"});
+        return trouble;
+    }
+    std::size_t problems = 0;
+    std::size_t minutes = 0;
+    std::size_t wheel = 0;
+    for (auto line = log->lines.rbegin(); line != log->lines.rend(); ++line)
+        if (line->problem          ? problems++ < limit
+            : played_minute(*line) ? minutes++ < limit
+                                   : said_of_wheel(*line) && wheel++ < limit)
+            trouble.lines.push_back(*line);
+    std::reverse(trouble.lines.begin(), trouble.lines.end());
+    return trouble;
+}
+
+} // namespace
+
 void add_game(TestReport& report, const PlayedSession& game,
               const GameLog& log) {
-    report.game = game.name + ": " + game_end_text(game.end, false);
-    if (!game.reason.empty())
-        report.game += ", " + game.reason;
-    if (game.exit_code != 0)
-        report.game += std::format(", exit code 0x{:08X}", game.exit_code);
-    if (game.crash_file)
-        report.game += ", crash file kept on the player's computer";
+    report.game = game_line(game);
     report.log.clear();
     std::size_t size = 0;
     for (const auto& line : log.lines) {
@@ -335,6 +367,12 @@ std::string write_test_report(const TestReport& report) {
         for (const auto& line : report.log)
             out += line + "\r\n";
     }
+    for (const auto& one : report.earlier) {
+        section(out, "Earlier game");
+        out += one.game + "\r\n";
+        for (const auto& line : one.log)
+            out += line + "\r\n";
+    }
     return out;
 }
 
@@ -391,28 +429,16 @@ TestReport gather_test_report(const fs::path& root, std::string version,
         if (auto line = session_summary(text); !line.empty())
             report.sessions.push_back(std::move(line));
     }
-    // The last game: how it ended, its trouble, its wheel and one line per
-    // minute played, the latest ones.
-    if (const auto games = played_sessions(root, game_running);
-        !games.empty()) {
-        GameLog trouble;
-        if (const auto log = read_game_log(root, games.front(), error)) {
-            // From the end, each kind up to its own limit.
-            std::size_t problems = 0;
-            std::size_t minutes = 0;
-            std::size_t wheel = 0;
-            for (auto line = log->lines.rbegin(); line != log->lines.rend();
-                 ++line)
-                if (line->problem ? problems++ < kReportedTrouble
-                    : played_minute(*line)
-                        ? minutes++ < kReportedTrouble
-                        : said_of_wheel(*line) && wheel++ < kReportedTrouble)
-                    trouble.lines.push_back(*line);
-            std::reverse(trouble.lines.begin(), trouble.lines.end());
-        } else {
-            trouble.lines.push_back({0, "[" + game_log_missing(error) + "]"});
-        }
-        add_game(report, games.front(), trouble);
+    const auto games = played_sessions(root, game_running);
+    if (!games.empty())
+        add_game(report, games.front(),
+                 game_trouble(root, games.front(), kReportedTrouble));
+    for (std::size_t i = 1; i < games.size() && i <= kReportedEarlier; ++i) {
+        TestReport::Earlier one{game_line(games[i]), {}};
+        for (const auto& line :
+             game_trouble(root, games[i], kReportedEarlierLines).lines)
+            one.log.push_back(game_log_text(line));
+        report.earlier.push_back(std::move(one));
     }
     // Written by the mod's performance panel (perf_panel_host).
     for (const auto& file :

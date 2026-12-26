@@ -713,7 +713,8 @@ std::string player_refusal_en(std::string_view code) {
     else if (code == "game-not-found")
         reason = "The game folder was not found.";
     else if (code == "game-not-supported")
-        reason = "Only the PC version 1.66 A is supported.";
+        reason = "The game program is not the original 1.66 A one. A repack "
+                 "or a mod pack changes it, even if the menu shows 1.66 A.";
     else if (code == "game-not-local")
         reason = "The game folder is on a network or behind a link.";
     else if (code == "game-has-links")

@@ -1957,6 +1957,10 @@ void trial_pace(HWND, void*) noexcept {
     order.wait_start = now.QuadPart;
 }
 
+int resets_begun = 0, resets_ended = 0;
+void trial_before_reset(IDirect3DDevice9*, void*) noexcept { ++resets_begun; }
+void trial_after_reset(IDirect3DDevice9*, void*) noexcept { ++resets_ended; }
+
 // Copy of the presented image: asked once, then kept.
 bool capture_armed = false;
 Image captured;
@@ -2647,6 +2651,8 @@ int main(int argc, char** argv) {
     options.presented = trial_presented;
     options.overlay = trial_overlay;
     options.pace = trial_pace;
+    options.before_reset = trial_before_reset;
+    options.after_reset = trial_after_reset;
     options.destroyed = trial_destroyed;
     options.capture_wanted = trial_capture_wanted;
     options.capture_ready = trial_capture_ready;
@@ -2993,6 +2999,43 @@ int main(int argc, char** argv) {
         check(same, "presented frame capture matches buffer readback");
     }
 
+    // The gamma ramp of the game: applied to the image shown, back to the
+    // exact image with a neutral one.
+    for (const double exponent : {1.0 / 1.3, 1.0}) {
+        D3DGAMMARAMP ramp{};
+        for (std::size_t i = 0; i < 256; ++i) {
+            ramp.red[i] = ramp.green[i] = ramp.blue[i] =
+                static_cast<WORD>(65535.0 * std::pow(i / 255.0, exponent));
+        }
+        device->SetGammaRamp(0, 0, &ramp);
+        D3DGAMMARAMP back{};
+        device->GetGammaRamp(0, &back);
+        check(std::memcmp(&ramp, &back, sizeof(ramp)) == 0, "ramp read back");
+        ComPtr<IDirect3DSurface9> bb;
+        device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+        const D3DCOLOR colour = 0xff2040c0U;
+        device->ColorFill(bb.Get(), nullptr, colour);
+        capture_armed = true;
+        captured.clear();
+        const bool shown =
+            SUCCEEDED(device->Present(nullptr, nullptr, nullptr, nullptr));
+        if (threaded) {
+            dev::DirectStats rested;
+            dev::direct_device_stats(device.Get(), rested);
+        }
+        bool same = shown && !captured.empty();
+        for (std::size_t i = 0; same && i < captured.size(); ++i) {
+            for (int shift = 0; shift < 24; shift += 8) {
+                const double wanted =
+                    255.0 *
+                    std::pow(((colour >> shift) & 0xff) / 255.0, exponent);
+                same &= std::abs(((captured[i] >> shift) & 0xff) - wanted) <=
+                        (exponent == 1.0 ? 0.0 : 1.0);
+            }
+        }
+        check(same, "image shown with the ramp of the game");
+    }
+
     // One census line per block of 256 presentations, GPU time.
     {
         const int lines_before = census_lines;
@@ -3001,8 +3044,9 @@ int main(int argc, char** argv) {
                           1.0F, 0);
             device->Present(nullptr, nullptr, nullptr, nullptr);
         }
+        // 300 here, one for the capture and two for the ramps above.
         check((frame_order.ordered || threaded) &&
-                  frame_order.overlays == 301 && frame_order.waits == 301,
+                  frame_order.overlays == 303 && frame_order.waits == 303,
               "one overlay, one pacing call, one DXGI entry per frame");
         check(census_lines > lines_before,
               "d3d12-direct-census line after 256 presents");
@@ -3106,6 +3150,42 @@ int main(int argc, char** argv) {
               "Reset to windowed mode, Present");
     }
 
+    // Refused parameters: the device keeps working, the host is not told.
+    {
+        auto refused = parameters(w2);
+        refused.MultiSampleType = D3DMULTISAMPLE_4_SAMPLES;
+        const int begun = resets_begun;
+        check(device->Reset(&refused) == D3DERR_INVALIDCALL &&
+                  resets_begun == begun && resets_begun == resets_ended &&
+                  device->TestCooperativeLevel() == D3D_OK,
+              "Reset rejected: nothing changes");
+    }
+
+    // A state block still open: dropped by Reset, with the texture it holds.
+    {
+        ComPtr<IDirect3DTexture9> held;
+        device->CreateTexture(4, 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                              D3DPOOL_DEFAULT, &held, nullptr);
+        const bool open = SUCCEEDED(device->BeginStateBlock());
+        device->SetTexture(0, held.Get());
+        held.Reset();
+        auto again = parameters(w2);
+        again.BackBufferWidth = 200;
+        again.BackBufferHeight = 150;
+        const bool reset = SUCCEEDED(device->Reset(&again));
+        resets += reset ? 1 : 0;
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
+        DWORD cull = 0;
+        device->GetRenderState(D3DRS_CULLMODE, &cull);
+        ComPtr<IDirect3DStateBlock9> none;
+        check(open && reset && cull == D3DCULL_CW &&
+                  device->EndStateBlock(&none) == D3DERR_INVALIDCALL,
+              "Reset during a state block: block dropped");
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+        check(SUCCEEDED(device->Present(nullptr, nullptr, nullptr, nullptr)),
+              "Present after the dropped block");
+    }
+
     // A Reset that fails after the buffers are released (injected for the
     // trial: neither WARP nor the D3D12 runtime refuses an oversized swap
     // chain, measured at 20000 x 150): the device waits for another Reset,
@@ -3126,9 +3206,20 @@ int main(int argc, char** argv) {
                   device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, point,
                                           sizeof(Vertex)) == D3D_OK,
               "lost: Clear and draw succeed without effect as in D3D9");
+        const int overlays = frame_order.overlays, waits = frame_order.waits;
         check(device->Present(nullptr, nullptr, nullptr, nullptr) ==
-                  D3DERR_DEVICELOST,
-              "lost: Present returns D3DERR_DEVICELOST");
+                      D3DERR_DEVICELOST &&
+                  frame_order.overlays == overlays &&
+                  frame_order.waits == waits,
+              "lost: Present returns D3DERR_DEVICELOST, without panel or "
+              "wait");
+        ComPtr<IDirect3DQuery9> query;
+        device->CreateQuery(D3DQUERYTYPE_EVENT, &query);
+        DWORD seen = 0;
+        check(query && query->Issue(D3DISSUE_END) == D3DERR_DEVICELOST &&
+                  query->GetData(&seen, sizeof(seen), 0) == D3DERR_DEVICELOST,
+              "lost: a query returns D3DERR_DEVICELOST");
+        query.Reset();
         ComPtr<IDirect3DSurface9> bb;
         ComPtr<IDirect3DSurface9> sys;
         device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);

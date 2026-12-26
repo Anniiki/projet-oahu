@@ -566,6 +566,11 @@ std::optional<UploadSpan> UploadRing::allocate(std::uint64_t size,
 CoreResult<UploadSpan> UploadRing::allocate_waiting(CoreDevice& device,
                                                     std::uint64_t size,
                                                     std::uint64_t alignment) {
+    // The fence is only read when the ring looks full: this runs several
+    // times per draw.
+    if (auto span = allocate(size, alignment)) {
+        return *span;
+    }
     ring_.retire(device.completed());
     if (auto span = allocate(size, alignment)) {
         return *span;

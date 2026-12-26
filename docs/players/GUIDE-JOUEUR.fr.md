@@ -66,7 +66,7 @@ Aucun volant réel n’a encore été essayé : dites-nous ce que donne le vôtr
 2. Gardez le volant droit et les pieds hors des pédales. Dans le lanceur, ouvrez **Volant** et choisissez **Régler mon volant**.
 3. Suivez chaque étape. **Passer** saute une commande que vous n’avez pas. Passer la première vitesse saute tout le levier en H.
 4. Bougez chaque commande et regardez les barres de la page.
-5. Laissez le retour de force à 30 % pour votre première conduite, et gardez les mains hors de la jante quand la voiture apparaît sur la route.
+5. Laissez le retour de force à 30 % pour votre première conduite, et lâchez le volant quand la voiture apparaît sur la route.
 
 Avec un levier en H, vous passez les vitesses vous-même, avec l’embrayage si vous l’avez réglé. Les palettes sont alors éteintes. S’arrêter sans débrayer cale le moteur. Votre profil n’est pas modifié et la manette marche toujours. **Commandes** > **Volant** éteint le volant.
 
@@ -86,7 +86,9 @@ Garder votre progression ne la transfère pas vers le jeu d’origine. Une petit
 
 ## 6. Si le jeu ne démarre pas
 
-- Vérifiez que vous avez choisi le dossier du jeu PC d’origine, avec son programme 1.66 A intact.
+- Vérifiez que vous avez choisi le dossier du jeu PC d’origine, avec son programme 1.66 A intact. Son fichier `TestDriveUnlimited.exe` fait 16 797 696 octets. Les repacks et les packs de mods comme Platinum utilisent un autre fichier, et le lanceur les refuse.
+- Si le lanceur nomme des fichiers DLL manquants, ajoutez-les à votre dossier du jeu depuis votre installation d’origine. Le lancement suivant les copie.
+- Si le jeu affiche « Could not write license data! », vérifiez que vous avez la version 0.1.3 ou une plus récente. Si le message revient, signalez-le avec un rapport de test (section 7).
 - Si une partie est déjà en cours, fermez le jeu avant de choisir de nouveau **Jouer**.
 - Si le lanceur ne trouve aucun emplacement, vérifiez que vous avez 13 Go libres sur un disque local (la copie du jeu en occupe environ 8). La préversion demande un chemin court sur un disque fixe, sans espace ni accent. Laissez votre dossier de jeu d’origine en place.
 - Si Windows bloque le lanceur, consultez la section 1. Si Direct2D est indisponible, vérifiez les pilotes d’affichage de Windows.

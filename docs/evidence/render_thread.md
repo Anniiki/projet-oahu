@@ -60,6 +60,13 @@ eye. One computer only, with an AMD card.
 - A queued call always returns `D3D_OK`; a refusal is still counted and named.
 - Ignored with `D3DCREATE_MULTITHREADED` (the game does not request it).
 - The frame timestamp given to the panel is that of the second-to-last frame.
+- Window left then resumed (Alt+Tab): the chain stays windowed and the device
+  is not lost.
+- Lost device: no panel and no frame wait. Rejected `Reset` parameters change
+  nothing. A state block still open is dropped. A query answers
+  `D3DERR_DEVICELOST` at once.
+- A `Present` rejected by DXGI without losing the card is not reported to the
+  game. The next frame is tried.
 
 ## Tests
 

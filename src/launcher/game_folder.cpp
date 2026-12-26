@@ -8,6 +8,9 @@
 
 #include <windows.h>
 
+#include <cstddef>
+#include <string>
+
 namespace tdur::launcher {
 namespace fs = std::filesystem;
 namespace {
@@ -53,16 +56,44 @@ bool holds_game(const fs::path& folder) {
            is_plain_file(folder / L"Euro" / L"Bnk" / L"DataBase" / L"DB.bnk");
 }
 
-bool holds_audited_game(const fs::path& folder) {
-    if (!holds_game(folder))
-        return false;
+std::uint64_t game_program_size(const fs::path& folder) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (!GetFileAttributesExW((folder / kGameProgramName).c_str(),
                               GetFileExInfoStandard, &data))
-        return false;
-    const std::uint64_t size =
-        (std::uint64_t{data.nFileSizeHigh} << 32) | data.nFileSizeLow;
-    return size == tdur::game::audited_executable_size;
+        return 0;
+    return (std::uint64_t{data.nFileSizeHigh} << 32) | data.nFileSizeLow;
+}
+
+bool holds_audited_game(const fs::path& folder) {
+    return holds_game(folder) &&
+           game_program_size(folder) == tdur::game::audited_executable_size;
+}
+
+std::vector<std::string> missing_companions(const fs::path& folder) {
+    std::vector<std::string> missing;
+    for (const std::string_view name :
+         {"binkw32.dll", "dbghelp.dll", "msvcr71.dll", "paul.dll"})
+        if (!is_plain_file(folder / fs::path(name)))
+            missing.emplace_back(name);
+    return missing;
+}
+
+OtherProgram other_program_text(std::uint64_t size) {
+    const auto grouped = [](std::uint64_t value, char mark) {
+        auto digits = std::to_string(value);
+        for (auto at = static_cast<std::ptrdiff_t>(digits.size()) - 3; at > 0;
+             at -= 3)
+            digits.insert(static_cast<std::size_t>(at), 1, mark);
+        return digits;
+    };
+    constexpr std::uint64_t wanted = tdur::game::audited_executable_size;
+    return {"contient un jeu modifié (repack ou pack de mods) : son programme "
+            "fait " +
+                grouped(size, ' ') + " octets, l'original 1.66 A " +
+                grouped(wanted, ' '),
+            "holds a modified game (repack or mod pack): its program is " +
+                grouped(size, ',') + " bytes, the original 1.66 A is " +
+                grouped(wanted, ',')};
 }
 
 bool is_game_folder_path(const fs::path& folder) {

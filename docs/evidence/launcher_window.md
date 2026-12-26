@@ -54,9 +54,12 @@ Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
 - Two files are written only when asked, in `etat\rapports`, and never sent:
   the log of one game, and the test report (version, computer, options, last
   sessions, Shift+F9 measures, the wheel's setup, trouble, minutes and wheel
-  lines of the last game). Both leave out
+  lines of the last game, then up to 60 of each for the two games before
+  it). Both leave out
   folders, file names, the user's and the computer's names: a log line is cut
   at the first word that holds a folder, and only `[file]` remains of a path.
+- The title bar takes the colour of the page (Windows 11), or the dark bar
+  of Windows 10; a high-contrast theme keeps its own colours.
 - One window per installation; the first size never exceeds the work area
   of the screen.
 - The launcher follows the first supported language in the Windows
@@ -94,3 +97,14 @@ Code: `include/tdur/launcher/options.hpp`, `include/tdur/launcher/ui_model.hpp`,
   and notes shown.
 - Closing the window stops a download at its next block or during a wait
   between attempts; the installation stays as it was.
+
+## Refused or incomplete game folder (0.1.3)
+
+- A game program of another size than the original 1.66 A (repack or mod pack)
+  is refused as soon as the folder is chosen, with the size found and the size
+  expected. The player mode still checks the full digest at launch.
+- An installation without `binkw32.dll`, `dbghelp.dll`, `msvcr71.dll` or
+  `paul.dll` is accepted with a warning. The list comes from one official
+  installation, and another edition may differ.
+- In both cases, a folder chosen from the home page is shown on the Gameplay
+  page before anything is prepared. This path has no automatic test.

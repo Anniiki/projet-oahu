@@ -3,6 +3,8 @@
 #include "tdur/launcher/platform.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <system_error>
 #include <utility>
 
 namespace tdur::launcher {
@@ -196,7 +198,22 @@ void WheelPage::show() {
 }
 
 void WheelPage::hide() {
-    watcher_.reset();
+    // A slow driver may hold the end of a listing: leaving the page never
+    // waits, only the end of the launcher does. Without a thread left, the
+    // devices are closed here.
+    if (watcher_ != nullptr) {
+        try {
+            std::erase_if(closing_, [](const std::future<void>& one) {
+                return one.wait_for(std::chrono::seconds(0)) ==
+                       std::future_status::ready;
+            });
+            closing_.push_back(std::async(
+                std::launch::async,
+                [last = std::move(watcher_)]() mutable { last.reset(); }));
+        } catch (const std::system_error&) {
+            watcher_.reset();
+        }
+    }
     assistant_.reset();
     devices_.clear();
     commands_ = {};

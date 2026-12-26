@@ -1481,6 +1481,19 @@ void test_game_folder() {
                ensure_plain_directory(bank, error) &&
                write_new_file(bank / L"DB.bnk", "bank", error),
            "game folder: bank fixture");
+    expect(missing_companions(game).size() == 4 &&
+               write_new_file(game / L"paul.dll", "dll", error) &&
+               missing_companions(game) ==
+                   std::vector<std::string>{"binkw32.dll", "dbghelp.dll",
+                                            "msvcr71.dll"},
+           "game folder: the original libraries missing are named");
+    const auto other = other_program_text(12263424);
+    expect(other.fr.contains("12 263 424 octets") &&
+               other.fr.contains("16 797 696") &&
+               other.en.contains("12,263,424 bytes") &&
+               other.en.contains("16,797,696") &&
+               other_program_text(999).en.contains(" 999 bytes"),
+           "game folder: another program is told with both sizes");
     expect(holds_game(game) && !holds_audited_game(game),
            "game folder: the game, of another edition");
     std::error_code code;

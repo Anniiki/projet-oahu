@@ -6,6 +6,8 @@
 #include "tdur/render/d3d9dev/d3d9_scene.hpp"
 #include "tdur/render/d3d9dev/d3d9_state.hpp"
 
+#include "tdur/render/gamma_ramp.hpp"
+
 #include <array>
 #include <bit>
 #include <cmath>
@@ -581,6 +583,38 @@ void lock_rectangles() {
 
 } // namespace
 
+// The game's ramps, seen in its journal, and those that are not a curve.
+void gamma_logic() {
+    using Ramp = std::array<std::uint16_t, 256>;
+    const auto curve = [](double e) {
+        Ramp r{};
+        for (std::size_t i = 0; i < r.size(); ++i)
+            r[i] = static_cast<std::uint16_t>(
+                65535.0 * std::pow(static_cast<double>(i) / 255.0, e));
+        return r;
+    };
+    const auto of = [](const Ramp& r) {
+        return tdur::render::gamma_ramp_exponent(r, r, r);
+    };
+    const auto game = curve(1.0 / 1.3);
+    const auto found = of(game);
+    check(game[128] == 38567 && found && std::abs(*found - 1.0 / 1.3) < 0.001,
+          "ramp of the game: exponent 1/1.3 at the default setting");
+    const auto dark = of(curve(5.0 / 3.0));
+    check(dark && std::abs(*dark - 5.0 / 3.0) < 0.001,
+          "dark ramp: its exponent");
+    Ramp shifted{};
+    for (std::size_t i = 0; i < shifted.size(); ++i)
+        shifted[i] = static_cast<std::uint16_t>(i << 8);
+    check(of(curve(1.0)) == 1.0F && of(shifted) == 1.0F,
+          "neutral ramps: exponent exactly 1");
+    auto broken = game;
+    broken[40] = 0;
+    check(!of(broken) && !of(Ramp{}) &&
+              !tdur::render::gamma_ramp_exponent(game, game, curve(1.0)),
+          "ramp with a gap, black or tinted: rejected");
+}
+
 int main() {
     formats();
     lock_rectangles();
@@ -590,6 +624,7 @@ int main() {
     variants_and_fixed_state();
     samplers_and_shapes();
     scene_logic();
+    gamma_logic();
     std::printf("d3d9dev_logic: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

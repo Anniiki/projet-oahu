@@ -51,7 +51,8 @@ These rules come from public Direct3D 9 documentation, independently of the game
 
 - **At creation** (`create_direct_device`), rejection covers missing window or program source, a multisampled back buffer or a format other than `X8R8G8B8` or `A8R8G8B8`, and failure of the D3D12 device, root signature, heap, swap chain or automatic depth. Our `IDirect3D9` then creates the D3D9On12 device through its inner `IDirect3D9`. The mod likewise continues on its usual D3D9On12 path. The log records `d3d12-direct-refused <reason>`.
 - **After creation**, calls fail (`D3DERR_INVALIDCALL` or `D3DERR_NOTAVAILABLE`) or draws are skipped. Rejections are counted and logged once per name (`d3d12-direct-refusal <name>`). Named rejections cover fixed-function draws other than the form in [d3d9_drive.md](d3d9_drive.md), instancing (`SetStreamSourceFreq`), vertex textures, volume textures, state blocks, queries, scaled or converting `StretchRect`, formats outside `d3d9_state.cpp`, `UDEC3`, point `FILLMODE`, `SRGBWRITEENABLE`, SM1 programs, patches and palettes.
-- Ignored and reported with a counted rejection but no failure are gamma ramps, `SRGBTEXTURE`, automatic mip generation (a single level 0 texture) and hardware cursor.
+- Gamma ramp (the game's BRIGHTNESS slider). `SetGammaRamp` only acts in exclusive full screen. Both renderers present in a window, so they apply the ramp themselves in the last draw. Seen in the game on 25 December 2026: one power curve, the same on the three channels, with exponent 1/1.3 at the default setting. A ramp of another shape is rejected and counted.
+- Ignored and reported with a counted rejection but no failure are `SRGBTEXTURE`, automatic mip generation (a single level 0 texture) and hardware cursor.
 
 An exception during creation releases our device including D3D12 objects and swap chain before fallback on the same window.
 

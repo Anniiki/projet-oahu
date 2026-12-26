@@ -60,6 +60,8 @@ constexpr TargetRule kWithDetail{Availability::needs_capability, kNextPlayer,
                                  "graphics-detail"};
 constexpr TargetRule kWithTextureFilter{Availability::needs_capability,
                                         kNextPlayer, "texture-filter"};
+constexpr TargetRule kWithViewDistance{Availability::needs_capability,
+                                       kNextPlayer, "view-distance"};
 constexpr TargetRule kWithFrameCap{Availability::needs_capability, kNextPlayer,
                                    "frame-cap-choice"};
 constexpr TargetRule kWithPanel{Availability::needs_capability, kNextPlayer,
@@ -73,7 +75,7 @@ constexpr Text kGamePreset{
     "The \"Game settings\" preset keeps the game's own."};
 constexpr std::string_view kUnderPreset[] = {
     "graphics.antialiasing", "graphics.hdri", "graphics.detail",
-    "graphics.brightness", "graphics.anisotropy"};
+    "graphics.brightness",   "graphics.anisotropy", "graphics.view_distance"};
 
 constexpr Choice kOnOff[] = {{"on", {"Oui", "On"}}, {"off", {"Non", "Off"}}};
 constexpr Choice kPreset[] = {
@@ -96,6 +98,12 @@ constexpr Choice kAnisotropy[] = {{"16", {"16x", "16x"}},
                                   {"8", {"8x", "8x"}},
                                   {"4", {"4x", "4x"}},
                                   {"off", {"Celui du jeu", "The game's own"}}};
+// TDUR_VIEW_DISTANCE of the mod, as it is.
+constexpr Choice kViewDistance[] = {
+    {"off", {"Celle du jeu", "The game's own"}},
+    {"1.5", {"1,5 fois plus loin", "1.5 times farther"}},
+    {"2", {"2 fois plus loin", "2 times farther"}},
+    {"3", {"3 fois plus loin", "3 times farther"}}};
 // Game detail setting, corresponding to quality levels 2, 1 and 0.
 constexpr Choice kDetail[] = {{"high", {"Élevé (maximum)", "High (maximum)"}},
                               {"medium", {"Moyen", "Medium"}},
@@ -319,6 +327,20 @@ const OptionSpec kOptions[] = {
      kAnisotropy,
      "16",
      kWithTextureFilter,
+     kNativeComing,
+     kPortComing},
+    {"graphics.view_distance",
+     Section::graphics,
+     {"Distance d'affichage", "View distance"},
+     {"Garde les objets et leurs détails visibles plus loin que le maximum du "
+      "jeu d'origine. Coûte cher : presque la moitié des images par seconde à "
+      "2 fois, sur notre PC d'essai.",
+      "Keeps objects and their detail visible farther than the original "
+      "game's maximum. Costly: almost half the frame rate at 2 times, on our "
+      "test PC."},
+     kViewDistance,
+     "off",
+     kWithViewDistance,
      kNativeComing,
      kPortComing},
     {"display.frame_cap",

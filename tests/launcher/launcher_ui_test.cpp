@@ -501,6 +501,29 @@ void test_texture_filter() {
     expect(passed(current).empty(), "ui: nothing under the game's settings");
 }
 
+// The view distance stays the game's own unless the player asks.
+void test_view_distance() {
+    OptionValues values;
+    Capabilities older, current;
+    older.names = {"play", "graphics-settings", "graphics-detail"};
+    current.names = older.names;
+    current.names.push_back("view-distance");
+    const auto passed = [&](const Capabilities& player) -> std::string {
+        for (const auto& option :
+             resolve_for(Target::retail_166a, values, player))
+            if (option.id == "graphics.view_distance")
+                return option.value;
+        return {};
+    };
+    expect(passed(current) == "off", "view distance: the game's own by default");
+    expect(values.set("graphics.view_distance", "2") &&
+               passed(current) == "2" && passed(older).empty() &&
+               !values.set("graphics.view_distance", "4"),
+           "view distance: told only to the player modes that know it");
+    values.set("graphics.preset", "game-defaults");
+    expect(passed(current).empty(), "view distance: nothing under the game's settings");
+}
+
 void test_system_preferences() {
     expect(game_code_of("fr-BE") == "fr" && game_code_of("en-US") == "us" &&
                game_code_of("de-DE") == "ge" && game_code_of("es-ES") == "sp" &&
@@ -978,7 +1001,9 @@ void test_sessions() {
                "The game folder was not found. (game-not-found)",
            "player refusal: game-not-found");
     expect(player_refusal_en("game-not-supported") ==
-               "Only the PC version 1.66 A is supported. (game-not-supported)",
+               "The game program is not the original 1.66 A one. A repack or a "
+               "mod pack changes it, even if the menu shows 1.66 A. "
+               "(game-not-supported)",
            "player refusal: game-not-supported");
     expect(player_refusal_en("game-not-local") ==
                "The game folder is on a network or behind a link. "
@@ -1541,6 +1566,7 @@ int main() {
     test_applied_options();
     test_video_options();
     test_texture_filter();
+    test_view_distance();
     test_system_preferences();
     test_report_row();
     test_games_page();

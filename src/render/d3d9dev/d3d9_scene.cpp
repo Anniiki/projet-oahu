@@ -95,7 +95,7 @@ const char kBlitHlsl[] = R"(
 Texture2D<float4> source : register(t0);
 SamplerState nearest : register(s0);
 SamplerState bilinear : register(s1);
-cbuffer Blit : register(b0) { float4 rect; };
+cbuffer Blit : register(b0) { float4 rect; float gamma; };
 struct Vertex { float4 position : SV_Position; float2 t : TEXCOORD0; };
 Vertex vsMain(uint id : SV_VertexID) {
     Vertex v;
@@ -104,7 +104,10 @@ Vertex vsMain(uint id : SV_VertexID) {
     return v;
 }
 float4 psPoint(Vertex v) : SV_Target {
-    return source.SampleLevel(nearest, rect.xy + v.t * rect.zw, 0);
+    float4 c = source.SampleLevel(nearest, rect.xy + v.t * rect.zw, 0);
+    if (gamma != 1)
+        c.rgb = pow(saturate(c.rgb), gamma);
+    return c;
 }
 float4 psLinear(Vertex v) : SV_Target {
     return source.SampleLevel(bilinear, rect.xy + v.t * rect.zw, 0);

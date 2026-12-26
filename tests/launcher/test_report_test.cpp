@@ -326,6 +326,15 @@ void test_file() {
                holds(flapped.log.front(), "device-lost reason=1") &&
                holds(flapped.log.back(), "wheel-drive-on"),
            "trouble: never hidden by the wheel's lines");
+    const auto listed = write_test_report(flapped);
+    expect(flapped.earlier.size() == kReportedEarlier &&
+               holds(flapped.earlier[0].game,
+                     game_end_text(games[0].end, false)) &&
+               !flapped.earlier[0].log.empty() &&
+               flapped.earlier[1].log.size() == 1 &&
+               holds(flapped.earlier[1].log[0], "left no log") &&
+               holds(listed, "Earlier game") && !holds(listed, "Someone"),
+           "earlier: the two games before the last one, bounded");
     fs::remove_all(loose, code);
     const auto report = gather_test_report(root, "0.1.2", values, false);
     expect(report.sessions.size() == kReportedSessions &&

@@ -75,15 +75,23 @@ class ThreadedDevice final : public IDirect3DDevice9 {
         seen_ = {};
         (void)rest();
         relay_shown();
+        // A Reset that succeeds has no state block left open when the host
+        // is told; a refused one keeps the block and the frame dates.
+        recording_ = false;
         const HRESULT result = device_.Reset(p);
-        first_frame_ = frames_queued_;
+        recording_ = device_.recording();
+        if (result != D3DERR_INVALIDCALL) {
+            first_frame_ = frames_queued_;
+        }
         return result;
     }
     HRESULT STDMETHODCALLTYPE Present(const RECT* source, const RECT* dest,
                                       HWND window,
                                       const RGNDATA* dirty) override {
         const auto& options = device_.options();
-        if (options.overlay != nullptr) {
+        // Nothing is shown while the device is lost: neither the overlay nor
+        // the frame cap has work.
+        if (device_.usable() && options.overlay != nullptr) {
             // The entry before the previous one: always known here, and
             // each one is told once.
             const std::uint32_t since = frames_queued_ - first_frame_;
@@ -94,7 +102,7 @@ class ThreadedDevice final : public IDirect3DDevice9 {
                     : device_.present_ticks_[(frames_queued_ - 2) % 4].load(),
                 options.context);
         }
-        if (options.pace != nullptr) {
+        if (device_.usable() && options.pace != nullptr) {
             options.pace(device_.window_, options.context);
         }
         if (source != nullptr || dest != nullptr || dirty != nullptr ||

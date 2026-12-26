@@ -3,7 +3,7 @@
 # that nothing has to be installed on a player's machine.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-set(TDUR_LAUNCHER_VERSION "0.1.2" CACHE STRING
+set(TDUR_LAUNCHER_VERSION "0.1.3" CACHE STRING
     "Version of the launcher package (MAJOR.MINOR.PATCH)")
 
 set(tdur_launcher_core_sources
@@ -106,7 +106,7 @@ tdur_compile_options(tdur_presence)
 # core, shared with the test variants.
 set(tdur_launcher_window_sources ui_art.cpp ui_model.cpp ui_window.cpp
     wheel_page.cpp)
-set(tdur_launcher_window_libraries d2d1 dwrite xinput windowscodecs ole32
+set(tdur_launcher_window_libraries d2d1 dwmapi dwrite xinput windowscodecs ole32
     tdur_launcher_wheel)
 
 # The wheel's assistant and devices, with the launcher's static runtime.

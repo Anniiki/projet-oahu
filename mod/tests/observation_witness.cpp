@@ -12,6 +12,7 @@
 #include <cstring>
 #include <cwchar>
 #include <iostream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -660,6 +661,29 @@ void CheckTrailingSeparators() {
     Expect(status == NotADirectory && !opened,
            "D2 file named with a trailing separator is not opened",
            Code(status));
+    // The older name of \??, and a leaf that ends with a space: the file asked
+    // for, not the one Win32 would have named.
+    status = AccessDenied;
+    if (swprintf_s(nt.data(), nt.size(),
+                   L"\\DosDevices\\%s\\TDUR_WITNESS_OLDER ", folder.data()) > 0)
+        status = NativeOpen(nt.data(), GENERIC_WRITE, DispositionCreate,
+                            OptionNonDirectory, opened);
+    const auto exact =
+        L"\\\\?\\" + std::wstring(folder.data()) + L"\\TDUR_WITNESS_OLDER ";
+    Expect(status >= 0 && opened && Exists(exact.c_str()) &&
+               !Exists(Join(folder.data(), L"TDUR_WITNESS_OLDER").data()),
+           "D2 older name of the DOS devices, final space kept", Code(status));
+    DeleteFileW(exact.c_str());
+    status = AccessDenied;
+    if (swprintf_s(nt.data(), nt.size(),
+                   L"\\DosDevices\\%s\\TDUR_WITNESS_OLDER_SOURCE",
+                   source.data()) > 0)
+        status = NativeOpen(nt.data(), GENERIC_WRITE, DispositionCreate,
+                            OptionNonDirectory, opened);
+    Expect(
+        status == AccessDenied && !opened &&
+            !Exists(Join(source.data(), L"TDUR_WITNESS_OLDER_SOURCE").data()),
+        "D2 source root stays protected under the older name", Code(status));
     const auto guarded = Join(source.data(), L"TDUR_WITNESS_SOURCE_DIR\\");
     const BOOL madeSource = CreateDirectoryW(guarded.data(), nullptr);
     const DWORD sourceError = madeSource ? ERROR_SUCCESS : GetLastError();

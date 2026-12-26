@@ -9,8 +9,10 @@
 #include "tdur/launcher/ui_model.hpp"
 
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace tdur::launcher {
 
@@ -63,6 +65,7 @@ class WheelPage {
     std::optional<input::wheel::WheelSetup> setup_;
     std::unique_ptr<input::wheel::Reader> reader_;
     std::unique_ptr<input::wheel::Watcher> watcher_;
+    std::vector<std::future<void>> closing_; // waited for with the page
     std::optional<input::wheel::Assistant> assistant_;
     std::vector<input::wheel::DeviceKey> asked_; // the assistant's devices
     std::vector<input::wheel::DeviceInfo> devices_;

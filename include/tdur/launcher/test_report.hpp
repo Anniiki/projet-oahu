@@ -24,6 +24,9 @@ inline constexpr std::size_t kReportedMeasures = 12;
 inline constexpr std::size_t kMeasureBytes = 16 * 1024;
 // Lines of trouble, and as many of the minutes, and of the wheel.
 inline constexpr std::size_t kReportedTrouble = 200;
+// The games before the last one, and the lines of each kind kept for them.
+inline constexpr std::size_t kReportedEarlier = 2;
+inline constexpr std::size_t kReportedEarlierLines = 60;
 // A log past this size loses its middle: the file stays easy to post.
 inline constexpr std::size_t kReportedLogBytes = 6 * 1024 * 1024;
 
@@ -42,9 +45,15 @@ struct TestReport {
     // why it could not be read. Empty without one.
     std::string wheel;
     // The report of one game: which one, and its log as game_log.hpp reads
-    // it. The general report gives the trouble of the last game only.
+    // it. The general report gives the trouble of the last game,
+    // then that of the games before it in `earlier`.
     std::string game;
     std::vector<std::string> log;
+    struct Earlier {
+        std::string game;
+        std::vector<std::string> log;
+    };
+    std::vector<Earlier> earlier; // the latest one first
 };
 
 // One session, from its play-*.json report: result, code, end, exit code and

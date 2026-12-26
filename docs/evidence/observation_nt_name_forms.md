@@ -7,7 +7,12 @@ new-game hang.
 ## Name handling
 
 Write requests are classified before DOS path normalization. A native
-`\??\X:\...` file path can pass the existing confinement checks. Other DOS
+`\??\X:\...` file path can pass the existing confinement checks, and so can
+the `\DosDevices` prefix, an older name of the same place. Refusing that second
+form is the likely cause of "Could not write license data!", reported by a
+player on 26 December 2026: the game could not save its own license data. This
+was not reproduced here. The spaces and dots that end a name, which Win32
+drops, are given back for the real open: the game asks for such a name. Other DOS
 device forms are refused rather than interpreted as files in the current
 directory. Existing explicit input-device and system-service forwarding remains
 in effect.

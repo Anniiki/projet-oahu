@@ -13,6 +13,7 @@
 // its origin, chosen or found. Test variants read the kept folder only:
 // never the registry nor the disks of the computer that runs them.
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -29,6 +30,19 @@ bool holds_game(const std::filesystem::path& folder);
 // And a program of the audited edition's size (a cheap test; the player
 // mode checks its fingerprint): what the launcher adopts without asking.
 bool holds_audited_game(const std::filesystem::path& folder);
+// The size of the folder's program, 0 when it cannot be read.
+std::uint64_t game_program_size(const std::filesystem::path& folder);
+// The libraries of the original installation the folder lacks. Only a warning:
+// another official edition may come without one of them.
+std::vector<std::string>
+missing_companions(const std::filesystem::path& folder);
+// Why a folder that holds another program is refused: many copies show
+// "1.66 A" with a program changed by a repack or a mod pack.
+struct OtherProgram {
+    std::string fr;
+    std::string en;
+};
+OtherProgram other_program_text(std::uint64_t size);
 // A game folder the launcher accepts: an absolute path of a local disk,
 // fixed or removable, 240 characters at most, that never climbs.
 bool is_game_folder_path(const std::filesystem::path& folder);
